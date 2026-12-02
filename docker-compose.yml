@@ -1,0 +1,36 @@
+services:
+  postgis:
+    build:
+      context: ./docker/postgis
+      dockerfile: Dockerfile
+    container_name: ghostmap-postgis
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ghostmap}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ghostmap}
+      POSTGRES_DB: ${POSTGRES_DB:-ghostmap}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - ghostmap_pgdata:/var/lib/postgresql/data
+      - ./docker/postgis/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ghostmap} -d ${POSTGRES_DB:-ghostmap}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: ghostmap-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  ghostmap_pgdata:

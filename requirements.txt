@@ -1,0 +1,31 @@
+# Core API & Async Runtime
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+httpx>=0.27.2
+
+# Database & Spatial
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30.0
+geoalchemy2>=0.15.2
+shapely>=2.0.6
+h3>=4.0.0,<5.0.0
+
+# Queue & Cache
+celery[redis]>=5.4.0
+redis>=5.2.0
+
+# Array / Image Core
+numpy>=2.0.0
+pillow>=10.4.0
+
+# Computer Vision (4 GB VRAM ONNX / FP16 compatible; graceful fallback if omitted)
+opencv-python-headless>=4.10.0
+onnxruntime>=1.19.0
+ultralytics>=8.3.0
+
+# Development & Testing
+pytest>=8.3.0
+pytest-asyncio>=0.24.0
+pyyaml>=6.0.0

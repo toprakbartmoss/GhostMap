@@ -1,0 +1,10 @@
+.env
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+models/*.onnx
+models/*.pt
+pgdata/
+.vscode/
+.idea/

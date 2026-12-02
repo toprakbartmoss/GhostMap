@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GhostMap — Mekânsal Aktiflik & Gözetim Kör Noktası Motoru</title>
+    <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
+    <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+    <div class="app-shell">
+        <aside class="sidebar">
+            <div class="sidebar-header">
+                <div class="brand-row">
+                    <div class="brand-title">
+                        <span class="brand-dot"></span>
+                        <span>GhostMap</span>
+                    </div>
+                    <span class="badge ok" id="api-badge">API Hazır</span>
+                </div>
+                <div class="brand-sub">Mekânsal Aktiflik, Gözetim & Kör Nokta Analiz Motoru</div>
+                <div class="status-badges">
+                    <span class="badge" id="mapillary-badge">Mapillary: ...</span>
+                    <span class="badge" id="cctv-badge">CCTV Model: ...</span>
+                </div>
+            </div>
+
+            <div class="tabs">
+                <button class="tab-btn active" data-tab="scan">Alan Tarama & Analiz</button>
+                <button class="tab-btn" data-tab="route">Ghost Rota</button>
+            </div>
+
+            <div class="sidebar-body">
+                <div id="alert-banner" class="alert-banner"></div>
+
+                <!-- TAB 1: SCAN & MAP -->
+                <div class="tab-pane active" id="tab-scan">
+                    <div class="card">
+                        <div class="card-title">
+                            <span>Tarama Merkezi & Yarıçap</span>
+                            <span style="font-size: 10px; color: var(--accent);">H3 Res 10</span>
+                        </div>
+                        <div class="hint-box">
+                            Harita üzerinde istediğin noktaya <strong>tıklayarak</strong> tarama merkezini seç, yarıçapı ayarla ve <strong>Bölgeyi Tara</strong> butonuna bas.
+                        </div>
+                        <div class="coord-grid">
+                            <div class="field">
+                                <label for="scan-lat">Enlem (Lat)</label>
+                                <input type="number" id="scan-lat" step="0.0001" value="41.0082" />
+                            </div>
+                            <div class="field">
+                                <label for="scan-lon">Boylam (Lon)</label>
+                                <input type="number" id="scan-lon" step="0.0001" value="28.9784" />
+                            </div>
+                        </div>
+                        <div class="presets">
+                            <button class="chip-btn" data-lat="41.0082" data-lon="28.9784">Sultanahmet</button>
+                            <button class="chip-btn" data-lat="41.0369" data-lon="28.9850">Taksim</button>
+                            <button class="chip-btn" data-lat="40.9904" data-lon="29.0291">Kadıköy</button>
+                            <button class="chip-btn" data-lat="39.9208" data-lon="32.8541">Kızılay</button>
+                        </div>
+                        <div class="slider-row">
+                            <div class="slider-header">
+                                <span>Tarama Yarıçapı</span>
+                                <span class="slider-val" id="radius-val">350 m</span>
+                            </div>
+                            <input type="range" id="scan-radius" min="100" max="2000" step="50" value="350" />
+                        </div>
+                        <div class="btn-row">
+                            <button class="btn btn-primary" id="btn-scan">Bölgeyi Tara</button>
+                            <button class="btn btn-secondary" id="btn-refresh">Haritayı Yenile</button>
+                        </div>
+                        <div class="progress-box" id="scan-progress">
+                            <div class="progress-text" id="progress-text">Tarama başlatılıyor...</div>
+                            <div class="progress-track">
+                                <div class="progress-fill" id="progress-fill"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-title">Görselleştirme & Saat Dilimi</div>
+                        <div class="field">
+                            <label for="metric-select">Renklendirme Metriği</label>
+                            <select id="metric-select">
+                                <option value="ghost_score">Ghost Score (Kör Nokta / Görünmezlik)</option>
+                                <option value="surveillance_score">Gözetim Yoğunluğu (Surveillance)</option>
+                                <option value="activity_score">Potansiyel Aktiflik (Activity)</option>
+                            </select>
+                        </div>
+                        <div class="slider-row">
+                            <div class="slider-header">
+                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                    <input type="checkbox" id="use-hour-filter" />
+                                    <span>Saatlik POI Çarpanı Uygula</span>
+                                </label>
+                                <span class="slider-val" id="hour-val">Baz</span>
+                            </div>
+                            <input type="range" id="hour-slider" min="0" max="23" step="1" value="22" disabled />
+                        </div>
+                        <div class="toggle-grid">
+                            <label class="toggle-item"><input type="checkbox" id="layer-streets" checked /> Sokaklar</label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-cameras" checked /> Kameralar</label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-pois" checked /> POI Noktaları</label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-circle" checked /> Tarama Çemberi</label>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-title">Bölge Özeti</div>
+                        <div class="stats-grid">
+                            <div class="stat-box">
+                                <div class="stat-label">Sokak Segmenti</div>
+                                <div class="stat-num" id="stat-segments">0</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-label">Ort. Ghost Score</div>
+                                <div class="stat-num" id="stat-ghost">-</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-label">Kamera (OSM/CV)</div>
+                                <div class="stat-num" id="stat-cameras">0</div>
+                            </div>
+                            <div class="stat-box">
+                                <div class="stat-label">POI Sayısı</div>
+                                <div class="stat-num" id="stat-pois">0</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-title">Seçili Segment Detayı</div>
+                        <div id="segment-inspector" class="inspector-empty">
+                            Skor detaylarını görmek için haritada bir sokak çizgisine tıklayın.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 2: GHOST ROUTE -->
+                <div class="tab-pane" id="tab-route">
+                    <div class="card">
+                        <div class="card-title">pgRouting Gizli Rota Planlayıcı</div>
+                        <div class="hint-box">
+                            Haritaya <strong>1. tıklamada Başlangıç (A)</strong>, <strong>2. tıklamada Bitiş (B)</strong> noktasını seçin. İsterseniz pinleri sürükleyebilirsiniz.
+                        </div>
+                        <div class="waypoint-card">
+                            <span class="wp-tag"><span class="wp-dot-a"></span> Başlangıç (A)</span>
+                            <span class="wp-coords" id="wp-a-text">Seçilmedi</span>
+                        </div>
+                        <div class="waypoint-card">
+                            <span class="wp-tag"><span class="wp-dot-b"></span> Bitiş (B)</span>
+                            <span class="wp-coords" id="wp-b-text">Seçilmedi</span>
+                        </div>
+                        <div class="slider-row">
+                            <div class="slider-header">
+                                <span>Gizlilik Ağırlığı (privacy_weight)</span>
+                                <span class="slider-val" id="privacy-val">5.0</span>
+                            </div>
+                            <input type="range" id="privacy-weight" min="0" max="20" step="0.5" value="5.0" />
+                        </div>
+                        <button class="btn btn-route" id="btn-calc-route" disabled>Gizli Rota Hesapla</button>
+                        <button class="btn btn-secondary" id="btn-clear-route">Noktaları & Rotayı Temizle</button>
+                    </div>
+
+                    <div class="card">
+                        <div class="card-title">Rota Analiz Sonucu</div>
+                        <div id="route-summary" class="inspector-empty">
+                            Henüz rota hesaplanmadı. Not: Rota hesaplamadan önce bölgenin taranmış olması gerekir.
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <main class="map-container">
+            <div id="map"></div>
+            <div class="map-overlay-top">
+                <button class="map-pill" id="btn-basemap">Harita: Karanlık</button>
+            </div>
+            <div class="legend">
+                <div class="legend-title" id="legend-title">Ghost Score (Kör Nokta)</div>
+                <div class="legend-bar" id="legend-bar"></div>
+                <div class="legend-labels">
+                    <span id="legend-low">0.0 (Gözetimli)</span>
+                    <span id="legend-high">1.0 (Kör Nokta)</span>
+                </div>
+                <div class="legend-items">
+                    <div class="legend-item"><span class="swatch" style="background:#ef4444;"></span> Kamera (OSM / CV)</div>
+                    <div class="legend-item"><span class="swatch" style="background:#38bdf8;"></span> İlgi Noktası (POI)</div>
+                    <div class="legend-item"><span class="swatch" style="background:#a855f7;"></span> Ghost Rota</div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <script src="/static/vendor/leaflet/leaflet.js"></script>
+    <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=GhostMap
+Comment=GhostMap Mekansal Aktiflik ve Gozetim Kor Noktasi Motoru
+Path=/home/eobard/Masaüstü/GhostMap
+Exec="/home/eobard/Masaüstü/GhostMap/run_ghostmap.sh"
+Icon=applications-internet
+Terminal=false
+Categories=Development;
