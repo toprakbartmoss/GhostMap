@@ -8,3 +8,6 @@ models/*.pt
 pgdata/
 .vscode/
 .idea/
+
+cache/
+logs/
