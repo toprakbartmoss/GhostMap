@@ -41,6 +41,9 @@ const el = {
     mapillaryBadge: document.getElementById("mapillary-badge"),
     cctvBadge: document.getElementById("cctv-badge"),
     alertBanner: document.getElementById("alert-banner"),
+    citySearchInput: document.getElementById("city-search-input"),
+    btnCitySearch: document.getElementById("btn-city-search"),
+    searchResults: document.getElementById("search-results"),
     scanLat: document.getElementById("scan-lat"),
     scanLon: document.getElementById("scan-lon"),
     scanRadius: document.getElementById("scan-radius"),
@@ -71,32 +74,46 @@ const el = {
     btnClearRoute: document.getElementById("btn-clear-route"),
     routeSummary: document.getElementById("route-summary"),
     btnBasemap: document.getElementById("btn-basemap"),
+    mapLoadingPill: document.getElementById("map-loading-pill"),
+    mapDiv: document.getElementById("map"),
     legendTitle: document.getElementById("legend-title"),
     legendBar: document.getElementById("legend-bar"),
     legendLow: document.getElementById("legend-low"),
     legendHigh: document.getElementById("legend-high"),
 };
 
-// Leaflet Map Setup
+// Leaflet Map Setup — single shared OSM tile layer with CSS dark mode & idle throttling
 const map = L.map("map", { zoomControl: true }).setView([state.lat, state.lon], 16);
 
-const darkTiles = L.tileLayer(
-    "/tiles/dark/{z}/{x}/{y}.png",
-    {
-        maxZoom: 20,
-        attribution: "&copy; OpenStreetMap &copy; CARTO",
-    }
-);
+const osmTiles = L.tileLayer("/tiles/osm/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    maxNativeZoom: 19,
+    updateWhenIdle: true,
+    updateWhenZooming: false,
+    keepBuffer: 1,
+    attribution: "&copy; OpenStreetMap contributors",
+});
 
-const osmTiles = L.tileLayer(
-    "/tiles/osm/{z}/{x}/{y}.png",
-    {
-        maxZoom: 19,
-        attribution: "&copy; OpenStreetMap contributors",
-    }
-);
+osmTiles.on("loading", () => {
+    el.mapLoadingPill.textContent = "Harita karoları yükleniyor...";
+    el.mapLoadingPill.classList.add("visible");
+});
 
-darkTiles.addTo(map);
+osmTiles.on("load", () => {
+    el.mapLoadingPill.classList.remove("visible");
+});
+
+osmTiles.on("tileerror", (ev) => {
+    const img = ev?.tile;
+    if (img && !img.dataset.retried) {
+        img.dataset.retried = "1";
+        setTimeout(() => {
+            img.src = img.src.split("?")[0] + "?retry=" + Date.now();
+        }, 700);
+    }
+});
+
+osmTiles.addTo(map);
 setTimeout(() => map.invalidateSize(), 200);
 window.addEventListener("resize", () => map.invalidateSize());
 
@@ -126,13 +143,11 @@ function clearAlert() {
 function scoreColor(score, metric) {
     const t = Math.max(0, Math.min(1, Number(score ?? 0.5)));
     if (metric === "ghost_score") {
-        // Low ghost (high surveillance) = red, mid = amber, high ghost = emerald
         if (t < 0.5) {
             return interpolateHex("#ef4444", "#f59e0b", t * 2);
         }
         return interpolateHex("#f59e0b", "#10b981", (t - 0.5) * 2);
     }
-    // Surveillance / Activity: low = sky blue, mid = amber, high = crimson
     if (t < 0.5) {
         return interpolateHex("#38bdf8", "#f59e0b", t * 2);
     }
@@ -154,18 +169,18 @@ function updateScanCircle() {
 
     centerMarker = L.circleMarker([state.lat, state.lon], {
         radius: 6,
-        color: "#22d3ee",
-        fillColor: "#22d3ee",
+        color: "#ffffff",
+        fillColor: "#ffffff",
         fillOpacity: 1,
         weight: 2,
     }).bindTooltip("Tarama Merkezi");
 
     radiusCircle = L.circle([state.lat, state.lon], {
         radius: state.radius,
-        color: "#22d3ee",
+        color: "#ffffff",
         weight: 1.5,
         dashArray: "6 5",
-        fillColor: "#22d3ee",
+        fillColor: "#ffffff",
         fillOpacity: 0.06,
     });
 
@@ -173,14 +188,14 @@ function updateScanCircle() {
     radiusCircle.addTo(scanCircleLayer);
 }
 
-function setScanCenter(lat, lon, pan = false) {
+function setScanCenter(lat, lon, pan = false, zoom = null) {
     state.lat = Number(lat.toFixed(6));
     state.lon = Number(lon.toFixed(6));
     el.scanLat.value = state.lat;
     el.scanLon.value = state.lon;
     updateScanCircle();
     if (pan) {
-        map.setView([state.lat, state.lon], Math.max(map.getZoom(), 16));
+        map.setView([state.lat, state.lon], zoom ?? Math.max(map.getZoom(), 15));
     }
 }
 
@@ -227,7 +242,7 @@ function renderStreets(fc) {
             return {
                 color: scoreColor(val, state.metric),
                 weight: 4.5,
-                opacity: 0.9,
+                opacity: 0.92,
             };
         },
         onEachFeature: (feature, layer) => {
@@ -314,6 +329,55 @@ async function fetchHealth() {
     } catch (err) {
         el.apiBadge.textContent = "API Bağlantı Yok";
         el.apiBadge.className = "badge warn";
+    }
+}
+
+async function searchCity() {
+    const query = el.citySearchInput.value.trim();
+    if (query.length < 2) {
+        showAlert("Arama yapmak için en az 2 karakter girin.", "error");
+        return;
+    }
+
+    clearAlert();
+    el.btnCitySearch.disabled = true;
+    el.searchResults.innerHTML = "";
+    el.searchResults.classList.remove("visible");
+
+    try {
+        const resp = await fetch(`/geocode?q=${encodeURIComponent(query)}`);
+        if (!resp.ok) {
+            const errBody = await resp.json().catch(() => ({}));
+            throw new Error(errBody.detail || `Konum aranamadı (HTTP ${resp.status})`);
+        }
+        const items = await resp.json();
+        if (!items || items.length === 0) {
+            showAlert(`'${query}' için sonuç bulunamadı.`, "info");
+            return;
+        }
+
+        if (items.length === 1) {
+            setScanCenter(items[0].lat, items[0].lon, true, 15);
+            await loadMapAndOverlays();
+            return;
+        }
+
+        items.forEach((item) => {
+            const btn = document.createElement("button");
+            btn.className = "search-item";
+            btn.textContent = item.display_name;
+            btn.addEventListener("click", async () => {
+                el.searchResults.classList.remove("visible");
+                setScanCenter(item.lat, item.lon, true, 15);
+                await loadMapAndOverlays();
+            });
+            el.searchResults.appendChild(btn);
+        });
+        el.searchResults.classList.add("visible");
+    } catch (err) {
+        showAlert(err.message, "error");
+    } finally {
+        el.btnCitySearch.disabled = false;
     }
 }
 
@@ -441,10 +505,11 @@ function updateWaypointUI() {
 }
 
 function setRouteWaypoint(which, lat, lon) {
-    const iconColor = which === "A" ? "#22d3ee" : "#a855f7";
+    const iconColor = which === "A" ? "#ffffff" : "#a855f7";
+    const textColor = which === "A" ? "#000000" : "#ffffff";
     const markerIcon = L.divIcon({
         className: "",
-        html: `<div style="width:22px;height:22px;border-radius:50%;background:${iconColor};color:#090d14;font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.6);">${which}</div>`,
+        html: `<div style="width:22px;height:22px;border-radius:50%;background:${iconColor};color:${textColor};font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #000;box-shadow:0 2px 8px rgba(0,0,0,0.8);">${which}</div>`,
         iconSize: [22, 22],
         iconAnchor: [11, 11],
     });
@@ -560,6 +625,14 @@ map.on("click", (e) => {
     }
 });
 
+el.btnCitySearch.addEventListener("click", searchCity);
+el.citySearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+        e.preventDefault();
+        searchCity();
+    }
+});
+
 el.scanLat.addEventListener("change", () => {
     const v = parseFloat(el.scanLat.value);
     if (!Number.isNaN(v)) setScanCenter(v, state.lon, true);
@@ -571,8 +644,11 @@ el.scanLon.addEventListener("change", () => {
 });
 
 document.querySelectorAll(".chip-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-        setScanCenter(parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon), true);
+    btn.addEventListener("click", async () => {
+        el.searchResults.classList.remove("visible");
+        const z = btn.dataset.zoom ? parseInt(btn.dataset.zoom, 10) : 15;
+        setScanCenter(parseFloat(btn.dataset.lat), parseFloat(btn.dataset.lon), true, z);
+        await loadMapAndOverlays();
     });
 });
 
@@ -628,12 +704,10 @@ el.btnClearRoute.addEventListener("click", clearRoute);
 el.btnBasemap.addEventListener("click", () => {
     state.darkBasemap = !state.darkBasemap;
     if (state.darkBasemap) {
-        map.removeLayer(osmTiles);
-        darkTiles.addTo(map);
+        el.mapDiv.classList.add("map-dark");
         el.btnBasemap.textContent = "Harita: Karanlık";
     } else {
-        map.removeLayer(darkTiles);
-        osmTiles.addTo(map);
+        el.mapDiv.classList.remove("map-dark");
         el.btnBasemap.textContent = "Harita: Standart OSM";
     }
 });

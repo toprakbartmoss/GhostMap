@@ -30,7 +30,7 @@ class ScanRequest(BaseModel):
 class ScanResponse(BaseModel):
     """Response from POST /scan indicating cache hit or background job dispatch."""
 
-    status: Literal["cached", "queued"]
+    status: Literal["cached", "queued", "in_progress"]
     job_id: str | None = None
     total_cells: int
     cached_cells: int

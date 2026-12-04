@@ -375,7 +375,7 @@ class GhostCVPipeline:
                     resp = await http_client.get(img.thumb_1024_url)
                     resp.raise_for_status()
                     res = self.analyze_image_bytes(resp.content, img)
-                except (httpx.HTTPError, ValueError) as exc:
+                except Exception as exc:  # corrupt image / decoder / inference errors must not abort the scan
                     logger.warning("Skipping Mapillary image %s: %s", img.id, exc)
                     continue
 

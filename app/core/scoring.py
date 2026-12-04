@@ -175,6 +175,9 @@ async def compute_and_store_scores_for_bbox(
             SELECT way_id, highway_type, lit, geom
             FROM street_segments
             WHERE geom && ST_MakeEnvelope(:west, :south, :east, :north, 4326)
+               OR NOT EXISTS (
+                   SELECT 1 FROM segment_scores ss WHERE ss.way_id = street_segments.way_id
+               )
         ),
         poi_agg AS (
             SELECT
