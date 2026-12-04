@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GhostMap — Mekânsal Aktiflik & Gözetim Kör Noktası Motoru</title>
     <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261204" />
 </head>
 <body>
     <div class="app-shell">
@@ -37,11 +37,23 @@
                 <div class="tab-pane active" id="tab-scan">
                     <div class="card">
                         <div class="card-title">
-                            <span>Tarama Merkezi & Yarıçap</span>
-                            <span style="font-size: 10px; color: var(--accent);">H3 Res 10</span>
+                            <span>Şehir / Konum Seçimi</span>
+                            <span class="card-pill">H3 Res 10</span>
+                        </div>
+                        <div class="search-row">
+                            <input type="text" id="city-search-input" placeholder="Şehir, ilçe veya semt ara (ör. Ankara, İzmir)..." />
+                            <button class="btn btn-primary btn-sm" id="btn-city-search">Git</button>
+                        </div>
+                        <div class="search-results" id="search-results"></div>
+                        <div class="presets">
+                            <button class="chip-btn" data-lat="41.0082" data-lon="28.9784" data-zoom="16">İstanbul</button>
+                            <button class="chip-btn" data-lat="39.9208" data-lon="32.8541" data-zoom="15">Ankara</button>
+                            <button class="chip-btn" data-lat="38.4192" data-lon="27.1287" data-zoom="15">İzmir</button>
+                            <button class="chip-btn" data-lat="41.0369" data-lon="28.9850" data-zoom="16">Taksim</button>
+                            <button class="chip-btn" data-lat="40.9904" data-lon="29.0291" data-zoom="16">Kadıköy</button>
                         </div>
                         <div class="hint-box">
-                            Harita üzerinde istediğin noktaya <strong>tıklayarak</strong> tarama merkezini seç, yarıçapı ayarla ve <strong>Bölgeyi Tara</strong> butonuna bas.
+                            Haritada istediğin noktaya <strong>tıklayarak</strong> da tarama merkezini seçebilir, yarıçapı ayarlayıp <strong>Bölgeyi Tara</strong> diyebilirsin.
                         </div>
                         <div class="coord-grid">
                             <div class="field">
@@ -52,12 +64,6 @@
                                 <label for="scan-lon">Boylam (Lon)</label>
                                 <input type="number" id="scan-lon" step="0.0001" value="28.9784" />
                             </div>
-                        </div>
-                        <div class="presets">
-                            <button class="chip-btn" data-lat="41.0082" data-lon="28.9784">Sultanahmet</button>
-                            <button class="chip-btn" data-lat="41.0369" data-lon="28.9850">Taksim</button>
-                            <button class="chip-btn" data-lat="40.9904" data-lon="29.0291">Kadıköy</button>
-                            <button class="chip-btn" data-lat="39.9208" data-lon="32.8541">Kızılay</button>
                         </div>
                         <div class="slider-row">
                             <div class="slider-header">
@@ -90,7 +96,7 @@
                         </div>
                         <div class="slider-row">
                             <div class="slider-header">
-                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:#ffffff;">
                                     <input type="checkbox" id="use-hour-filter" />
                                     <span>Saatlik POI Çarpanı Uygula</span>
                                 </label>
@@ -173,8 +179,9 @@
         </aside>
 
         <main class="map-container">
-            <div id="map"></div>
+            <div id="map" class="map-dark"></div>
             <div class="map-overlay-top">
+                <span class="map-loading-pill" id="map-loading-pill">Harita yükleniyor...</span>
                 <button class="map-pill" id="btn-basemap">Harita: Karanlık</button>
             </div>
             <div class="legend">
@@ -194,6 +201,6 @@
     </div>
 
     <script src="/static/vendor/leaflet/leaflet.js"></script>
-    <script src="/static/app.js"></script>
+    <script src="/static/app.js?v=20261204"></script>
 </body>
 </html>

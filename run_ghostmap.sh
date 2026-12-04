@@ -165,7 +165,8 @@ done
 
 # 5. Celery worker'i arka planda baslat
 echo "[GhostMap] Celery worker baslatiliyor (log: logs/celery.log)..."
-"$VENV_PY" -m celery -A app.workers.celery_app worker --loglevel=info \
+"$VENV_PY" -c "import sys; from celery.__main__ import main; sys.exit(main())" \
+    -A app.workers.celery_app worker --loglevel=info --concurrency=4 \
     >"$SCRIPT_DIR/logs/celery.log" 2>&1 &
 CELERY_PID=$!
 

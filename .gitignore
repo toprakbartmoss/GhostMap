@@ -11,3 +11,7 @@ pgdata/
 
 cache/
 logs/
+
+# Debian package build output
+dist/
+build/

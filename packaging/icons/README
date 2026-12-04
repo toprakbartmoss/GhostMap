@@ -1,0 +1,20 @@
+GhostMap icon
+=============
+
+ghostmap.svg is the source (512x512, only paths/circles/linear gradients/clipPath).
+The PNGs in hicolor/<N>x<N>/apps/ghostmap.png are generated from it and committed,
+so the .deb build needs no converter.
+
+ImageMagick's built-in SVG renderer (MSVG, no rsvg delegate) fills gradient shapes
+black, so the PNGs were rendered with librsvg through GdkPixbuf instead:
+
+  /usr/bin/python3 - <<'PY'
+  import gi
+  gi.require_version("GdkPixbuf", "2.0")
+  from gi.repository import GdkPixbuf
+  for n in (16, 24, 32, 48, 64, 128, 256, 512):
+      p = GdkPixbuf.Pixbuf.new_from_file_at_size("ghostmap.svg", n, n)
+      p.savev(f"hicolor/{n}x{n}/apps/ghostmap.png", "png", [], [])
+  PY
+
+(run from this directory after `mkdir -p hicolor/<N>x<N>/apps`).

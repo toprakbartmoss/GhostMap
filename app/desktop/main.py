@@ -28,8 +28,8 @@ SPLASH_HTML = """<!DOCTYPE html>
   body {
     margin: 0;
     height: 100vh;
-    background: #0b0f17;
-    color: #e5ecf6;
+    background: #000000;
+    color: #ffffff;
     font-family: "Inter", "Ubuntu", system-ui, sans-serif;
     display: flex;
     flex-direction: column;
@@ -40,13 +40,13 @@ SPLASH_HTML = """<!DOCTYPE html>
   .spinner {
     width: 38px;
     height: 38px;
-    border: 3px solid #1e293b;
-    border-top-color: #22d3ee;
+    border: 3px solid rgba(255, 255, 255, 0.16);
+    border-top-color: #ffffff;
     border-radius: 50%;
     animation: spin 0.9s linear infinite;
   }
-  .title { font-size: 20px; font-weight: 700; letter-spacing: 0.4px; }
-  .sub { font-size: 13px; color: #94a3b8; }
+  .title { font-size: 20px; font-weight: 700; letter-spacing: 0.4px; color: #ffffff; }
+  .sub { font-size: 13px; color: #d4d4d8; }
   @keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
@@ -66,8 +66,8 @@ ERROR_HTML = """<!DOCTYPE html>
   body {
     margin: 0;
     height: 100vh;
-    background: #0b0f17;
-    color: #fecaca;
+    background: #000000;
+    color: #ffffff;
     font-family: "Inter", "Ubuntu", system-ui, sans-serif;
     display: flex;
     flex-direction: column;
@@ -78,8 +78,9 @@ ERROR_HTML = """<!DOCTYPE html>
     gap: 10px;
   }
   code {
-    background: #182235;
-    color: #bae6fd;
+    background: #111114;
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.16);
     padding: 6px 10px;
     border-radius: 6px;
   }
@@ -101,7 +102,8 @@ def _wait_for_backend(webview: WebKit2.WebView, stop_event: threading.Event) -> 
         try:
             with urllib.request.urlopen(API_HEALTH_URL, timeout=1.5) as resp:
                 if resp.status == 200:
-                    GLib.idle_add(webview.load_uri, APP_URL)
+                    fresh_url = f"{APP_URL}?v={int(time.time())}"
+                    GLib.idle_add(webview.load_uri, fresh_url)
                     return
         except Exception:
             pass
@@ -121,8 +123,11 @@ def run_desktop_app() -> int:
     window.set_default_size(1360, 860)
     window.set_position(Gtk.WindowPosition.CENTER)
 
-    rgba = Gdk.RGBA(0.043, 0.059, 0.090, 1.0)
+    rgba = Gdk.RGBA(0.0, 0.0, 0.0, 1.0)
     webview = WebKit2.WebView()
+    ctx = webview.get_context()
+    ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
+    ctx.clear_cache()
     webview.set_background_color(rgba)
     ws = webview.get_settings()
     ws.set_enable_developer_extras(True)

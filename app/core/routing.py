@@ -9,6 +9,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas import GeoJSONFeature, GeoJSONFeatureCollection
 
 
+# Reject start/end points that would snap farther than this from the scanned street graph.
+MAX_SNAP_DISTANCE_M = 250.0
+
+
 class RouteNotFoundError(Exception):
     """Raised when start/end graph vertices or a connecting path cannot be found."""
 
@@ -17,8 +21,12 @@ async def _find_nearest_vertex(
     session: AsyncSession,
     lat: float,
     lon: float,
-) -> int | None:
-    """Find the closest pgRouting vertex ID (source or target) to (lat, lon)."""
+) -> tuple[int, float] | None:
+    """Find the closest pgRouting vertex ID (source or target) to (lat, lon).
+
+    Returns (vertex_id, snap_distance_m) where the distance is geography meters from the
+    query point to the chosen vertex.
+    """
     sql = text(
         """
         WITH target_pt AS (
@@ -37,13 +45,19 @@ async def _find_nearest_vertex(
                      <= ST_Distance(ST_EndPoint(geom)::geography, t.pt::geography)
                 THEN source
                 ELSE target
-            END AS vertex_id
+            END AS vertex_id,
+            LEAST(
+                ST_Distance(ST_StartPoint(geom)::geography, t.pt::geography),
+                ST_Distance(ST_EndPoint(geom)::geography, t.pt::geography)
+            ) AS snap_distance_m
         FROM nearest_seg, target_pt t;
         """
     )
     res = await session.execute(sql, {"lat": lat, "lon": lon})
     row = res.first()
-    return int(row[0]) if row and row[0] is not None else None
+    if not row or row[0] is None:
+        return None
+    return int(row[0]), float(row[1])
 
 
 async def compute_ghost_route(
@@ -62,10 +76,23 @@ async def compute_ghost_route(
     if not (0.0 <= privacy_weight <= 100.0):
         raise ValueError("privacy_weight must be between 0.0 and 100.0")
 
-    start_vertex = await _find_nearest_vertex(session, start_lat, start_lon)
-    end_vertex = await _find_nearest_vertex(session, end_lat, end_lon)
-    if start_vertex is None or end_vertex is None:
+    start_snap = await _find_nearest_vertex(session, start_lat, start_lon)
+    end_snap = await _find_nearest_vertex(session, end_lat, end_lon)
+    if start_snap is None or end_snap is None:
         raise RouteNotFoundError("No street graph vertices found near the requested coordinates.")
+    start_vertex, start_snap_distance_m = start_snap
+    end_vertex, end_snap_distance_m = end_snap
+
+    if start_snap_distance_m > MAX_SNAP_DISTANCE_M:
+        raise RouteNotFoundError(
+            f"Start point is {start_snap_distance_m:.0f} m from the nearest scanned street; "
+            "scan this area first."
+        )
+    if end_snap_distance_m > MAX_SNAP_DISTANCE_M:
+        raise RouteNotFoundError(
+            f"End point is {end_snap_distance_m:.0f} m from the nearest scanned street; "
+            "scan this area first."
+        )
 
     if start_vertex == end_vertex:
         raise RouteNotFoundError("Start and end snap to the same intersection vertex.")
@@ -181,6 +208,8 @@ async def compute_ghost_route(
         metadata={
             "start_vertex": start_vertex,
             "end_vertex": end_vertex,
+            "start_snap_distance_m": round(start_snap_distance_m, 2),
+            "end_snap_distance_m": round(end_snap_distance_m, 2),
             "privacy_weight": privacy_weight,
             "segment_count": len(features),
             "total_distance_m": round(total_distance_m, 2),

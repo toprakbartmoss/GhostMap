@@ -90,10 +90,10 @@ docker compose up -d
 
 ```bash
 # Terminal 1: Celery worker
-celery -A app.workers.celery_app worker --loglevel=info
+python -m celery -A app.workers.celery_app worker --loglevel=info
 
 # Terminal 2: FastAPI server
-uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn app.api.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
 ## API Usage Examples
@@ -116,6 +116,26 @@ curl "http://localhost:8000/map?lat=41.0082&lon=28.9784&radius=400&hour=22"
 # Compute lowest-surveillance Ghost Route
 curl "http://localhost:8000/route?start_lat=41.0070&start_lon=28.9760&end_lat=41.0100&end_lon=28.9810&privacy_weight=5.0"
 ```
+
+## Masaüstü paketi (.deb)
+
+Ubuntu 26.04 için kurulabilir masaüstü paketi (logo, uygulama menüsü girdisi ve yerleşik PostgreSQL/Redis yönetimi dahil):
+
+```bash
+packaging/build_deb.sh                              # dist/ghostmap_0.1.0_amd64.deb üretir
+sudo apt install ./dist/ghostmap_0.1.0_amd64.deb    # bağımlılıklarla birlikte kurar
+```
+
+Kurulumdan sonra uygulama menüsünden **GhostMap**'i açın (veya `ghostmap` komutu). PostgreSQL ve Redis kullanıcıya özel olarak ve yalnızca `127.0.0.1` üzerinde çalıştırılır; uygulama kapanınca durdurulur.
+
+| Ne | Nerede |
+| --- | --- |
+| Veri (pgdata, redis, modeller, `secrets.json`) | `~/.local/share/ghostmap/` |
+| Ayarlar (`MAPILLARY_TOKEN` vb.) | `~/.config/ghostmap/.env` |
+| Günlükler | `~/.local/state/ghostmap/logs/` |
+| Harita karo önbelleği | `~/.cache/ghostmap/tiles/` |
+
+Bilgisayarlı görü kütüphaneleri (opencv, onnxruntime, ultralytics) pakete **dahil değildir**; uygulama bunlar olmadan yedek (stub) CV hattıyla çalışır.
 
 ## Running Tests
 
