@@ -9,12 +9,18 @@ SYS_PY=/usr/bin/python3
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' app/__init__.py)"
 [[ -n "$VERSION" ]] || { echo "Surum app/__init__.py icinde bulunamadi" >&2; exit 1; }
 
-# pip: prefer the project venv (system pip is externally managed); it must match the system python minor version.
-SYS_MINOR="$("$SYS_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
-PIP_PY="$SYS_PY"
-if [[ -x "$ROOT/.venv/bin/python" ]] && [[ "$("$ROOT/.venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')" == "$SYS_MINOR" ]]; then
+# pip: GHOSTMAP_BUILD_PYTHON, else the project venv (system pip is externally managed), else python3.
+# It must match the system python minor version.
+if [[ -n "${GHOSTMAP_BUILD_PYTHON:-}" ]]; then
+    PIP_PY="$GHOSTMAP_BUILD_PYTHON"
+elif [[ -x "$ROOT/.venv/bin/python" ]]; then
     PIP_PY="$ROOT/.venv/bin/python"
+else
+    PIP_PY=python3
 fi
+SYS_MINOR="$("$SYS_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+PIP_MINOR="$("$PIP_PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+[[ "$SYS_MINOR" == "$PIP_MINOR" ]] || { echo "Build python $PIP_MINOR, sistem python $SYS_MINOR ile eslesmiyor" >&2; exit 1; }
 
 BUILD="$ROOT/build/deb"
 PKG="$BUILD/pkg"
@@ -80,13 +86,7 @@ find "$PKG" -type f -exec chmod 644 {} +
 chmod 755 "$OPT/bin/ghostmap"
 
 echo "==> DEBIAN/control"
-MAINT_NAME="$(git config user.name 2>/dev/null || true)"
-MAINT_MAIL="$(git config user.email 2>/dev/null || true)"
-if [[ -n "$MAINT_NAME" && -n "$MAINT_MAIL" ]]; then
-    MAINTAINER="$MAINT_NAME <$MAINT_MAIL>"
-else
-    MAINTAINER="GhostMap Maintainers <maintainers@ghostmap.invalid>"
-fi
+MAINTAINER="${GHOSTMAP_MAINTAINER:-toprakbartmoss <toprakbartmoss@users.noreply.github.com>}"
 INSTALLED_SIZE="$(du -sk --apparent-size --exclude=DEBIAN "$PKG" | cut -f1)"
 cat > "$PKG/DEBIAN/control" <<CONTROL
 Package: ghostmap

@@ -18,3 +18,19 @@ black, so the PNGs were rendered with librsvg through GdkPixbuf instead:
   PY
 
 (run from this directory after `mkdir -p hicolor/<N>x<N>/apps`).
+
+ghostmap.ico (Windows exe + installer icon) packs the 16, 24, 32, 48, 64, 128 and 256 px PNGs above
+as PNG-compressed ICO entries (this host's ImageMagick has no ICO coder, so it was written with
+plain struct packing):
+
+  python3 - <<'PY'
+  import struct
+  sizes = (16, 24, 32, 48, 64, 128, 256)
+  pngs = [open(f"hicolor/{n}x{n}/apps/ghostmap.png", "rb").read() for n in sizes]
+  out = struct.pack("<HHH", 0, 1, len(sizes)); off = 6 + 16 * len(sizes); body = b""
+  for n, d in zip(sizes, pngs):
+      out += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(d), off + len(body)); body += d
+  open("ghostmap.ico", "wb").write(out + body)
+  PY
+
+It is committed, so the Windows build needs no converter.

@@ -57,6 +57,13 @@ GhostMap/
 Tüm kaynak kodlarını, veritabanı şemasını, matematiksel skorlama/rota formüllerini, CV boru hattını ve masaüstü arayüzünü açıklayan kapsamlı Türkçe teknik dokümantasyon için bkz:
 - [docs/CODEBASE_DOCUMENTATION.md](docs/CODEBASE_DOCUMENTATION.md)
 
+## İndirme / Download
+
+Hazır paketler: <https://github.com/toprakbartmoss/GhostMap/releases>
+
+- **Ubuntu 26.04:** `ghostmap_<sürüm>_amd64.deb` &rarr; `sudo apt install ./ghostmap_<sürüm>_amd64.deb`
+- **Windows 10/11 (x64):** `GhostMap-Setup-<sürüm>.exe` (imzasız; SmartScreen: *Daha fazla bilgi &rarr; Yine de çalıştır*)
+
 ## Quick Start
 
 ### Option A: Native Linux Desktop App (Recommended)
@@ -136,6 +143,16 @@ Kurulumdan sonra uygulama menüsünden **GhostMap**'i açın (veya `ghostmap` ko
 | Harita karo önbelleği | `~/.cache/ghostmap/tiles/` |
 
 Bilgisayarlı görü kütüphaneleri (opencv, onnxruntime, ultralytics) pakete **dahil değildir**; uygulama bunlar olmadan yedek (stub) CV hattıyla çalışır.
+
+### Windows kurucusu (.exe)
+
+GitHub Actions (`.github/workflows/release.yml`) Windows kurucusunu üretir ve test eder; `v*` etiketi itildiğinde `.deb` ile birlikte **taslak** (draft) bir GitHub Release oluşturulur. Yerelde (Windows, Python 3.14, Inno Setup 6):
+
+```powershell
+powershell -File packaging\windows\build_windows.ps1   # dist\GhostMap-Setup-<sürüm>.exe
+```
+
+`fetch_deps.py`, `packaging/windows/deps.json` içinde sabitlenmiş (SHA-256 ile doğrulanan) PostgreSQL, PostGIS/pgRouting ve Redis ikililerini indirip `build/windows/runtime/` altına açar; PyInstaller `GhostMap.exe` dosyasını üretir. Veri `%LOCALAPPDATA%\GhostMap\`, ayarlar `%APPDATA%\GhostMap\.env` altındadır; kaldırma işlemi kullanıcı verisini silmez.
 
 ## Running Tests
 

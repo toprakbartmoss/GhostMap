@@ -1,0 +1,17 @@
+{
+  "postgresql": {
+    "description": "PostgreSQL 19.0 Windows x64 binaries (EDB, official)",
+    "url": "https://get.enterprisedb.com/postgresql/postgresql-19.0-3-windows-x64-binaries.zip",
+    "sha256": "07acccb9605c7a2debb32b3e4067334a8b5d34247f1e0028da29c20cb3c0fa42"
+  },
+  "postgis": {
+    "description": "PostGIS 3.7.0 bundle for PostgreSQL 19 (includes pgRouting 4.0.3), osgeo.org",
+    "url": "https://download.osgeo.org/postgis/windows/pg19/postgis-bundle-pg19-3.7.0x64.zip",
+    "sha256": "a5a3d6b6085cd3cb014e76eb8c91b7b53b11353c126e320a31b1c968d18e9a19"
+  },
+  "redis": {
+    "description": "Redis 3.0.504 for Windows (MSOpenTech port)",
+    "url": "https://github.com/microsoftarchive/redis/releases/download/win-3.0.504/Redis-x64-3.0.504.zip",
+    "sha256": "5f761367601ca31f6c8969e427cacc0da4f428712954a66aab303f83e390566e"
+  }
+}
