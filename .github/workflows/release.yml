@@ -161,46 +161,68 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Kurulum basarisiz (cikis kodu $($p.ExitCode))" }
           "GHOSTMAP_DIR=$dir" >> $env:GITHUB_ENV
 
-      - name: Start GhostMap.exe --backend-only
+      # Start, checks and shutdown share one step: the runner kills the process tree a step started when
+      # that step ends, and GhostMap's kill-on-close job object would then take the services down with it.
+      - name: Run GhostMap.exe --backend-only and smoke test
         run: |
+          $B = "http://127.0.0.1:58000"
+          function Code($url) {
+            $c = curl.exe -s -o NUL -w "%{http_code}" $url
+            if ($LASTEXITCODE -ne 0) { return "curl-exit-$LASTEXITCODE" }
+            return $c
+          }
+          $leftover = $false
           $p = Start-Process "$env:GHOSTMAP_DIR\GhostMap.exe" -ArgumentList "--backend-only" -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\gm.out" -RedirectStandardError "$env:RUNNER_TEMP\gm.err"
-          "GHOSTMAP_PID=$($p.Id)" >> $env:GITHUB_ENV
-          for ($i = 1; $i -le 120; $i++) {
-            if ($p.HasExited) { throw "GhostMap.exe beklenmedik sekilde cikti (kod $($p.ExitCode))" }
-            if ((curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:58000/health) -eq "200") { "ready after $($i * 2) s"; exit 0 }
-            Start-Sleep -Seconds 2
-          }
-          throw "GhostMap 240 saniye icinde saglikli olmadi"
+          try {
+            $ready = $false
+            for ($i = 1; $i -le 120 -and -not $ready; $i++) {
+              if ($p.HasExited) { throw "GhostMap.exe beklenmedik sekilde cikti (kod $($p.ExitCode))" }
+              if ((Code "$B/health") -eq "200") { "ready after $($i * 2) s"; $ready = $true } else { Start-Sleep -Seconds 2 }
+            }
+            if (-not $ready) { throw "GhostMap 240 saniye icinde saglikli olmadi" }
 
-      - name: Smoke test
-        run: |
-          function Code($url) { curl.exe -s -o NUL -w "%{http_code}" $url }
-          $B = "http://127.0.0.1:58000"
-          if ((Code "$B/health") -ne "200") { throw "/health failed" }
-          if ((Code "$B/") -ne "200") { throw "/ failed" }
-          if ((Code "$B/map?lat=41.0082&lon=28.9784&radius=200") -ne "200") { throw "/map failed" }
-          $rc = Code "$B/route?start_lat=41.0070&start_lon=28.9760&end_lat=41.0100&end_lon=28.9810&privacy_weight=5.0"
-          if ($rc -ne "200" -and $rc -ne "404") { throw "/route returned $rc" }
-          $env:PGPASSWORD = (Get-Content "$env:LOCALAPPDATA\GhostMap\secrets.json" -Raw | ConvertFrom-Json).pg_password
-          & "$env:GHOSTMAP_DIR\runtime\pgsql\bin\psql.exe" -h 127.0.0.1 -p 55432 -U ghostmap -d ghostmap -tAc "SELECT postgis_full_version(), pgr_version()"
-          if ($LASTEXITCODE -ne 0) { throw "psql failed" }
+            $c = Code "$B/health"; if ($c -ne "200") { throw "/health returned $c" }
+            $c = Code "$B/"; if ($c -ne "200") { throw "/ returned $c" }
+            $c = Code "$B/map?lat=41.0082&lon=28.9784&radius=200"; if ($c -ne "200") { throw "/map returned $c" }
+            $c = Code "$B/route?start_lat=41.0070&start_lon=28.9760&end_lat=41.0100&end_lon=28.9810&privacy_weight=5.0"
+            if ($c -ne "200" -and $c -ne "404") { throw "/route returned $c" }
+            $env:PGPASSWORD = (Get-Content "$env:LOCALAPPDATA\GhostMap\secrets.json" -Raw | ConvertFrom-Json).pg_password
+            & "$env:GHOSTMAP_DIR\runtime\pgsql\bin\psql.exe" -h 127.0.0.1 -p 55432 -U ghostmap -d ghostmap -tAc "SELECT postgis_full_version(), pgr_version()"
+            if ($LASTEXITCODE -ne 0) { throw "psql failed (exit $LASTEXITCODE)" }
 
-      - name: Scan (network dependent)
-        continue-on-error: true
-        run: |
-          $B = "http://127.0.0.1:58000"
-          $resp = Invoke-RestMethod -Method Post -Uri "$B/scan" -ContentType "application/json" -Body '{"lat": 41.0082, "lon": 28.9784, "radius": 150}'
-          $resp | ConvertTo-Json -Compress
-          if (-not $resp.job_id) { exit 0 }  # already cached
-          for ($i = 1; $i -le 60; $i++) {
-            $s = Invoke-RestMethod "$B/status/$($resp.job_id)"
-            $s | ConvertTo-Json -Compress
-            if ($s.state -eq "SUCCESS") { exit 0 }
-            if ($s.state -in "FAILURE", "REVOKED") { throw "scan failed" }
+            # Soft check: needs Overpass.
+            try {
+              $resp = Invoke-RestMethod -Method Post -Uri "$B/scan" -ContentType "application/json" -Body '{"lat": 41.0082, "lon": 28.9784, "radius": 150}'
+              $resp | ConvertTo-Json -Compress
+              if ($resp.job_id) {
+                $done = $false
+                for ($i = 1; $i -le 60 -and -not $done; $i++) {
+                  $st = Invoke-RestMethod "$B/status/$($resp.job_id)"
+                  $st | ConvertTo-Json -Compress
+                  if ($st.state -eq "SUCCESS") { $done = $true }
+                  elseif ($st.state -in "FAILURE", "REVOKED") { throw "scan failed: $($st.state)" }
+                  else { Start-Sleep -Seconds 5 }
+                }
+                if (-not $done) { throw "scan did not finish within 5 minutes" }
+              }
+            } catch {
+              Write-Host "::warning::scan check failed (network dependent): $_"
+            }
+          } finally {
+            # Hard stop: also exercises the job-object cleanup of the services.
+            taskkill /PID $p.Id /T /F | Out-Null
             Start-Sleep -Seconds 5
+            $left = Get-Process postgres, redis-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$env:GHOSTMAP_DIR\*" }
+            if ($left) {
+              $left | Format-Table Id, ProcessName, Path | Out-String | Write-Host
+              Write-Host "::error::Kurulum dizininden artik surecler kaldi"
+              $leftover = $true
+            }
           }
-          throw "scan did not finish within 5 minutes"
+          if ($leftover) { throw "leftover postgres/redis processes" }
+          "clean shutdown"
+          $global:LASTEXITCODE = 0
 
       - name: Logs (on failure)
         if: failure()
@@ -214,14 +236,12 @@ jobs:
             "::endgroup::"
           }
 
-      - name: Stop and check cleanup
+      - name: Cleanup (safety net)
         if: always()
         run: |
-          if ($env:GHOSTMAP_PID) { taskkill /PID $env:GHOSTMAP_PID /T /F | Out-Null; $global:LASTEXITCODE = 0 }
-          Start-Sleep -Seconds 5
-          $left = Get-Process postgres, redis-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$env:GHOSTMAP_DIR\*" }
-          if ($left) { $left | Format-Table Id, ProcessName, Path; throw "Kurulum dizininden artik surecler kaldi" }
-          "clean shutdown"
+          Get-Process GhostMap, postgres, redis-server -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -like "$env:GHOSTMAP_DIR\*" } | Stop-Process -Force
+          $global:LASTEXITCODE = 0
 
   release:
     needs: [deb, windows]
