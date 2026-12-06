@@ -69,3 +69,26 @@ When running GhostMap or redistributing screenshots, maps, or derived datasets, 
   - Required attribution: `© OpenStreetMap contributors, © CARTO`
 - **Mapillary (Optional Street-Level Imagery):**
   - Imagery licensed under **CC BY-SA 4.0** (subject to Mapillary Terms of Service and API usage limits).
+
+---
+
+## 6. Windows Installer: Bundled Runtime
+
+The Windows installer (`GhostMap-Setup-<version>.exe`, built by `packaging/windows/`) ships the following third-party components inside the install directory. Exact versions and SHA-256 hashes are pinned in `packaging/windows/deps.json`. This file and `LICENSE` are installed next to `GhostMap.exe`.
+
+| Component | Version | License | Source |
+|---|---|---|---|
+| **PostgreSQL** (server, `psql`, `initdb`, `pg_ctl`; EDB Windows binaries) | 19.0 | **PostgreSQL License** (permissive, BSD/MIT-like). Copyright (c) 1996-2026 PostgreSQL Global Development Group; Copyright (c) 1994 Regents of the University of California. | https://ftp.postgresql.org/pub/source/v19.0/ |
+| **PostGIS** (`runtime\pgsql\lib\postgis-3.dll` and extension scripts, from the osgeo.org Windows bundle) | 3.7.0 | **GPL-2.0-or-later** | Corresponding source: https://download.osgeo.org/postgis/source/postgis-3.7.0.tar.gz |
+| **pgRouting** (`libpgrouting-4.0.dll`, same bundle) | 4.0.3 | **GPL-2.0-or-later** | Corresponding source: https://github.com/pgRouting/pgrouting/releases/tag/v4.0.3 |
+| PostGIS bundle libraries (GEOS, PROJ, GDAL, SFCGAL/CGAL, libxml2, OpenSSL, ...) | per bundle | Their own licenses (LGPL-2.1, MIT, Apache-2.0, GPL, ...); see `runtime\pgsql\bin\COPYING`, `runtime\pgsql\licenses\` and `runtime\pgsql\gdal-data\LICENSE.TXT` | https://download.osgeo.org/postgis/windows/ |
+| **Redis for Windows** (MSOpenTech port, `redis-server.exe`, `redis-cli.exe`) | 3.0.504 | **BSD-3-Clause**. Copyright (c) 2006-2015 Salvatore Sanfilippo; Windows port copyright (c) Microsoft Open Technologies, Inc. | https://github.com/microsoftarchive/redis/releases/tag/win-3.0.504 |
+| **pywebview** (WebView2 window; `webview` Python package) | 6.2.1 | **BSD-3-Clause**. Copyright (c) Roman Sirokov and contributors. | https://github.com/r0x0r/pywebview |
+| **pythonnet** / `clr_loader` (used by pywebview) | 3.2.1 / 0.3.1 | MIT | https://github.com/pythonnet/pythonnet |
+| **Python** (embedded interpreter in `GhostMap.exe`) | 3.14 | **PSF License Version 2** | https://docs.python.org/3/license.html |
+| **PyInstaller** (bootloader in `GhostMap.exe`) | 6.22 | GPL-2.0-or-later with the PyInstaller bootloader exception (the produced executable is not subject to the GPL) | https://github.com/pyinstaller/pyinstaller |
+| Microsoft Edge **WebView2 Runtime** | system component | Microsoft Software License Terms; not redistributed (preinstalled on Windows 10/11) | https://developer.microsoft.com/microsoft-edge/webview2/ |
+
+The Python dependencies bundled into `GhostMap.exe` are those listed in section 2 (`packaging/requirements-runtime.txt`).
+
+PostGIS and pgRouting are separate GPL-2.0 programs loaded by the PostgreSQL server process; GhostMap talks to them only through SQL over a local TCP connection, and they are unmodified upstream binaries. Their corresponding source is available at the URLs above.

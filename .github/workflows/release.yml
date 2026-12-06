@@ -1,0 +1,268 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - 'packaging/**'
+      - '.github/**'
+      - 'app/**'
+      - 'requirements*.txt'
+      - 'docker/postgis/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+      options: --init   # reaps orphaned children (no zombie postgres processes)
+    defaults:
+      run:
+        shell: bash     # the container default is dash (sh -e), which has no [[ ]]
+    timeout-minutes: 45
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          apt-get install -y python3 python3-venv python3-pip dpkg-dev git desktop-file-utils curl ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: ver
+        run: |
+          VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' app/__init__.py)"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            [[ "${GITHUB_REF_NAME#v}" == "$VERSION" ]] || { echo "Tag $GITHUB_REF_NAME, app/__init__.py surumu $VERSION ile eslesmiyor" >&2; exit 1; }
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Build .deb
+        run: |
+          python3 -m venv /opt/buildvenv
+          GHOSTMAP_BUILD_PYTHON=/opt/buildvenv/bin/python packaging/build_deb.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - name: Install the package
+        run: apt-get install -y ./dist/*.deb
+
+      - name: Start ghostmap --backend-only
+        run: |
+          useradd -m tester
+          su -s /bin/bash tester -c 'exec ghostmap --backend-only' > /tmp/ghostmap.out 2>&1 &
+          for i in $(seq 1 90); do
+            [[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:58000/health)" == 200 ]] && { echo "ready after $((i * 2)) s"; exit 0; }
+            sleep 2
+          done
+          echo "ghostmap did not become healthy within 180 s" >&2
+          exit 1
+
+      - name: Smoke test
+        run: |
+          code() { curl -s -o /dev/null -w '%{http_code}' "$1"; }
+          B=http://127.0.0.1:58000
+          [[ "$(code $B/health)" == 200 ]] || { echo "/health failed"; exit 1; }
+          [[ "$(code $B/)" == 200 ]] || { echo "/ failed"; exit 1; }
+          [[ "$(code "$B/map?lat=41.0082&lon=28.9784&radius=200")" == 200 ]] || { echo "/map failed"; exit 1; }
+          rc="$(code "$B/route?start_lat=41.0070&start_lon=28.9760&end_lat=41.0100&end_lon=28.9810&privacy_weight=5.0")"
+          [[ "$rc" == 200 || "$rc" == 404 ]] || { echo "/route returned $rc"; exit 1; }
+          PGPASSWORD="$(python3 -c "import json; print(json.load(open('/home/tester/.local/share/ghostmap/secrets.json'))['pg_password'])")" \
+            /usr/lib/postgresql/18/bin/psql -h 127.0.0.1 -p 55432 -U ghostmap -d ghostmap -tAc 'SELECT postgis_full_version(), pgr_version()'
+
+      - name: Scan (network dependent)
+        continue-on-error: true
+        run: |
+          B=http://127.0.0.1:58000
+          resp="$(curl -sf -X POST "$B/scan" -H 'Content-Type: application/json' -d '{"lat": 41.0082, "lon": 28.9784, "radius": 150}')"
+          echo "$resp"
+          job="$(echo "$resp" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("job_id") or "")')"
+          [[ -z "$job" ]] && exit 0   # already cached
+          for i in $(seq 1 60); do
+            s="$(curl -sf "$B/status/$job")"; echo "$s"
+            state="$(echo "$s" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')"
+            case "$state" in SUCCESS) exit 0;; FAILURE|REVOKED) exit 1;; esac
+            sleep 5
+          done
+          echo "scan did not finish within 5 minutes" >&2
+          exit 1
+
+      - name: Logs (on failure)
+        if: failure()
+        run: |
+          for f in /tmp/ghostmap.out /home/tester/.local/state/ghostmap/logs/*; do
+            echo "::group::$f"; tail -n 80 "$f" || true; echo "::endgroup::"
+          done
+
+      - name: Stop and check cleanup
+        if: always()
+        run: |
+          pkill -TERM -u tester -f ghostmap_launcher || true
+          left() { ps -u tester -o stat=,pid=,args= | awk '$1 !~ /^Z/' | grep -E 'postgres|redis-server|uvicorn|celery|ghostmap_launcher' || true; }
+          for i in $(seq 1 30); do
+            [[ -z "$(left)" ]] && { echo "clean shutdown"; exit 0; }
+            sleep 1
+          done
+          echo "leftover processes:"; left
+          exit 1
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Version
+        id: ver
+        run: |
+          $version = [regex]::Match((Get-Content app\__init__.py -Raw), '__version__ = "([^"]+)"').Groups[1].Value
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME.Substring(1) -ne $version) {
+            throw "Tag $env:GITHUB_REF_NAME, app/__init__.py surumu $version ile eslesmiyor"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Inno Setup
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup basarisiz" }
+          }
+
+      - name: Build installer
+        run: powershell -NoProfile -File packaging\windows\build_windows.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/GhostMap-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Install silently
+        run: |
+          $setup = (Get-ChildItem dist\GhostMap-Setup-*.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP "GhostMapInstall"
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/CURRENTUSER", "/DIR=`"$dir`"", "/LOG=`"$env:RUNNER_TEMP\setup.log`""
+          if ($p.ExitCode -ne 0) { throw "Kurulum basarisiz (cikis kodu $($p.ExitCode))" }
+          "GHOSTMAP_DIR=$dir" >> $env:GITHUB_ENV
+
+      # Start, checks and shutdown share one step: the runner kills the process tree a step started when
+      # that step ends, and GhostMap's kill-on-close job object would then take the services down with it.
+      - name: Run GhostMap.exe --backend-only and smoke test
+        run: |
+          $B = "http://127.0.0.1:58000"
+          function Code($url) {
+            $c = curl.exe -s -o NUL -w "%{http_code}" $url
+            if ($LASTEXITCODE -ne 0) { return "curl-exit-$LASTEXITCODE" }
+            return $c
+          }
+          $leftover = $false
+          $p = Start-Process "$env:GHOSTMAP_DIR\GhostMap.exe" -ArgumentList "--backend-only" -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\gm.out" -RedirectStandardError "$env:RUNNER_TEMP\gm.err"
+          try {
+            $ready = $false
+            for ($i = 1; $i -le 120 -and -not $ready; $i++) {
+              if ($p.HasExited) { throw "GhostMap.exe beklenmedik sekilde cikti (kod $($p.ExitCode))" }
+              if ((Code "$B/health") -eq "200") { "ready after $($i * 2) s"; $ready = $true } else { Start-Sleep -Seconds 2 }
+            }
+            if (-not $ready) { throw "GhostMap 240 saniye icinde saglikli olmadi" }
+
+            $c = Code "$B/health"; if ($c -ne "200") { throw "/health returned $c" }
+            $c = Code "$B/"; if ($c -ne "200") { throw "/ returned $c" }
+            $c = Code "$B/map?lat=41.0082&lon=28.9784&radius=200"; if ($c -ne "200") { throw "/map returned $c" }
+            $c = Code "$B/route?start_lat=41.0070&start_lon=28.9760&end_lat=41.0100&end_lon=28.9810&privacy_weight=5.0"
+            if ($c -ne "200" -and $c -ne "404") { throw "/route returned $c" }
+            $env:PGPASSWORD = (Get-Content "$env:LOCALAPPDATA\GhostMap\secrets.json" -Raw | ConvertFrom-Json).pg_password
+            & "$env:GHOSTMAP_DIR\runtime\pgsql\bin\psql.exe" -h 127.0.0.1 -p 55432 -U ghostmap -d ghostmap -tAc "SELECT postgis_full_version(), pgr_version()"
+            if ($LASTEXITCODE -ne 0) { throw "psql failed (exit $LASTEXITCODE)" }
+
+            # Soft check: needs Overpass.
+            try {
+              $resp = Invoke-RestMethod -Method Post -Uri "$B/scan" -ContentType "application/json" -Body '{"lat": 41.0082, "lon": 28.9784, "radius": 150}'
+              $resp | ConvertTo-Json -Compress
+              if ($resp.job_id) {
+                $done = $false
+                for ($i = 1; $i -le 60 -and -not $done; $i++) {
+                  $st = Invoke-RestMethod "$B/status/$($resp.job_id)"
+                  $st | ConvertTo-Json -Compress
+                  if ($st.state -eq "SUCCESS") { $done = $true }
+                  elseif ($st.state -in "FAILURE", "REVOKED") { throw "scan failed: $($st.state)" }
+                  else { Start-Sleep -Seconds 5 }
+                }
+                if (-not $done) { throw "scan did not finish within 5 minutes" }
+              }
+            } catch {
+              Write-Host "::warning::scan check failed (network dependent): $_"
+            }
+          } finally {
+            # Hard stop: also exercises the job-object cleanup of the services.
+            taskkill /PID $p.Id /T /F | Out-Null
+            Start-Sleep -Seconds 5
+            $left = Get-Process postgres, redis-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$env:GHOSTMAP_DIR\*" }
+            if ($left) {
+              $left | Format-Table Id, ProcessName, Path | Out-String | Write-Host
+              Write-Host "::error::Kurulum dizininden artik surecler kaldi"
+              $leftover = $true
+            }
+          }
+          if ($leftover) { throw "leftover postgres/redis processes" }
+          "clean shutdown"
+          $global:LASTEXITCODE = 0
+
+      - name: Logs (on failure)
+        if: failure()
+        run: |
+          $logs = "$env:LOCALAPPDATA\GhostMap\logs"
+          $files = @("$env:RUNNER_TEMP\setup.log", "$env:RUNNER_TEMP\gm.out", "$env:RUNNER_TEMP\gm.err") +
+            @("launcher", "postgres", "redis", "celery", "api" | ForEach-Object { "$logs\$_.log" })
+          foreach ($f in $files) {
+            "::group::$f"
+            if (Test-Path $f) { Get-Content $f -Tail 80 } else { "(missing)" }
+            "::endgroup::"
+          }
+
+      - name: Cleanup (safety net)
+        if: always()
+        run: |
+          Get-Process GhostMap, postgres, redis-server -ErrorAction SilentlyContinue |
+            Where-Object { $_.Path -like "$env:GHOSTMAP_DIR\*" } | Stop-Process -Force
+          $global:LASTEXITCODE = 0
+
+  release:
+    needs: [deb, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          sed "s/{{VERSION}}/${TAG#v}/g" packaging/release-notes.md > notes.md
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          ls -l dist
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "GhostMap $TAG" --notes-file notes.md dist/*
