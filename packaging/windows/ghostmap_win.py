@@ -528,7 +528,8 @@ def run_worker() -> int:
     _redirect_stdio("celery.log")
     from app.workers.celery_app import celery_app
 
-    return celery_app.worker_main(["worker", "--pool=solo", "--loglevel=info"]) or 0
+    return celery_app.worker_main(["worker", "--pool=solo", "--loglevel=info", "--without-mingle", "--without-gossip",
+                                  "--without-heartbeat"]) or 0
 
 
 def main(argv: list[str]) -> int:
