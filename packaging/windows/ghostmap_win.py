@@ -244,15 +244,13 @@ def _wait_ready(step: str, check, proc: subprocess.Popen, timeout: float, lognam
                              f"({logname}):\n{_log_tail(logname)}")
 
 
-def _redis_conf(password: str, data_dir: Path, log_dir: Path, msopentech: bool) -> str:
+def _redis_conf(password: str, data_dir: Path, log_dir: Path) -> str:
     """redis.conf text. Paths use forward slashes: backslashes inside quotes are escapes for Redis."""
     d, lf = data_dir.as_posix(), (log_dir / "redis.log").as_posix()
-    conf = (f'bind 127.0.0.1\nport {REDIS_PORT}\nrequirepass {password}\n'
-            f'dir "{d}"\nlogfile "{lf}"\nloglevel notice\nsave 60 1\nappendonly no\n')
-    if msopentech:
-        # MSOpenTech port: otherwise it reserves a memory-mapped heap the size of the RAM.
-        conf += f'maxheap 256mb\nheapdir "{d}"\n'
-    return conf
+    # MSOpenTech 3.0 sizes its memory-mapped heap from maxmemory; noeviction keeps Celery broker data.
+    return (f'bind 127.0.0.1\nport {REDIS_PORT}\nrequirepass {password}\n'
+            f'dir "{d}"\nlogfile "{lf}"\nloglevel notice\nsave 60 1\nappendonly no\n'
+            f'maxmemory 256mb\nmaxmemory-policy noeviction\n')
 
 
 def _api_healthy() -> bool:
@@ -416,13 +414,11 @@ class Supervisor:
             raise StartupError(step, f"{exe} bulunamadı (kurulum bozuk olabilir)")
         _require_free(step, REDIS_PORT)
         REDIS_DATA.mkdir(parents=True, exist_ok=True)  # dir and heapdir must exist
-        try:
-            version = subprocess.run([str(exe), "--version"], capture_output=True, text=True,
-                                     stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW).stdout
-        except OSError as exc:
-            raise StartupError(step, str(exc)) from exc
+        conf = _redis_conf(password, REDIS_DATA, LOG_DIR)
         conf_file = REDIS_DATA / "redis.conf"
-        conf_file.write_text(_redis_conf(password, REDIS_DATA, LOG_DIR, "v=3." in version), encoding="utf-8")
+        conf_file.write_text(conf, encoding="utf-8")
+        masked = "\n".join("requirepass ***" if ln.startswith("requirepass ") else ln for ln in conf.splitlines())
+        log.info("[Redis] yapılandırma (%s):\n%s", conf_file, masked)
         proc = self._spawn(step, [str(exe), str(conf_file)], "redis.log", cwd=str(REDIS_DATA))
         _wait_ready(step, lambda: _redis_ping(password), proc, 30, "redis.log")
 
