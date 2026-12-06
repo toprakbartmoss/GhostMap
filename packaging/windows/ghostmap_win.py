@@ -224,6 +224,37 @@ def _wait_for(check, proc, timeout: float) -> bool:
     return False
 
 
+def _log_tail(logname: str, lines: int = 20) -> str:
+    try:
+        text = (LOG_DIR / logname).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return "(günlük okunamadı)"
+    return "\n".join(text.splitlines()[-lines:])
+
+
+def _wait_ready(step: str, check, proc: subprocess.Popen, timeout: float, logname: str) -> None:
+    """Wait for check(); if the process died meanwhile, say so (exit code + log tail), else report a timeout."""
+    if _wait_for(check, proc, timeout):
+        return
+    rc = proc.poll()
+    if rc is not None:
+        raise StartupError(step, f"süreç beklenmedik şekilde sonlandı (çıkış kodu {rc}). Son günlük satırları "
+                                 f"({logname}):\n{_log_tail(logname)}")
+    raise StartupError(step, f"{timeout:.0f} saniye içinde hazır olmadı. Son günlük satırları "
+                             f"({logname}):\n{_log_tail(logname)}")
+
+
+def _redis_conf(password: str, data_dir: Path, log_dir: Path, msopentech: bool) -> str:
+    """redis.conf text. Paths use forward slashes: backslashes inside quotes are escapes for Redis."""
+    d, lf = data_dir.as_posix(), (log_dir / "redis.log").as_posix()
+    conf = (f'bind 127.0.0.1\nport {REDIS_PORT}\nrequirepass {password}\n'
+            f'dir "{d}"\nlogfile "{lf}"\nloglevel notice\nsave 60 1\nappendonly no\n')
+    if msopentech:
+        # MSOpenTech port: otherwise it reserves a memory-mapped heap the size of the RAM.
+        conf += f'maxheap 256mb\nheapdir "{d}"\n'
+    return conf
+
+
 def _api_healthy() -> bool:
     try:
         with urllib.request.urlopen(f"{API_URL}/health", timeout=1.5) as resp:
@@ -294,11 +325,11 @@ class Supervisor:
         if self.stop.is_set():
             raise Aborted()
 
-    def _spawn(self, name: str, cmd: list[str], **kw) -> subprocess.Popen:
+    def _spawn(self, name: str, cmd: list[str], logname: str, **kw) -> subprocess.Popen:
         log.info("[%s] başlatılıyor: %s", name, Path(str(cmd[0])).name)
-        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=self.env,
-                                creationflags=CREATE_NO_WINDOW, **kw)
+        with _logfile(logname) as out:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                    env=self.env, creationflags=CREATE_NO_WINDOW, **kw)
         self.procs.append((name, proc))
         return proc
 
@@ -384,29 +415,22 @@ class Supervisor:
         if not exe.is_file():
             raise StartupError(step, f"{exe} bulunamadı (kurulum bozuk olabilir)")
         _require_free(step, REDIS_PORT)
-        REDIS_DATA.mkdir(parents=True, exist_ok=True)
-        d = REDIS_DATA.as_posix()  # redis.conf treats backslashes inside quotes as escapes
-        conf = (f'bind 127.0.0.1\nport {REDIS_PORT}\nrequirepass {password}\n'
-                f'dir "{d}"\nsave 60 1\nappendonly no\n')
+        REDIS_DATA.mkdir(parents=True, exist_ok=True)  # dir and heapdir must exist
         try:
             version = subprocess.run([str(exe), "--version"], capture_output=True, text=True,
                                      stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW).stdout
         except OSError as exc:
             raise StartupError(step, str(exc)) from exc
-        if "v=3." in version:
-            # MSOpenTech port: otherwise it reserves a memory-mapped heap the size of the RAM.
-            conf += f'maxheap 256mb\nheapdir "{d}"\n'
         conf_file = REDIS_DATA / "redis.conf"
-        conf_file.write_text(conf, encoding="utf-8")
-        proc = self._spawn(step, [str(exe), str(conf_file)], cwd=str(REDIS_DATA))
-        if not _wait_for(lambda: _redis_ping(password), proc, 30):
-            raise StartupError(step, "Redis 30 saniye içinde hazır olmadı")
+        conf_file.write_text(_redis_conf(password, REDIS_DATA, LOG_DIR, "v=3." in version), encoding="utf-8")
+        proc = self._spawn(step, [str(exe), str(conf_file)], "redis.log", cwd=str(REDIS_DATA))
+        _wait_ready(step, lambda: _redis_ping(password), proc, 30, "redis.log")
 
     def start_celery_and_api(self) -> None:
         self._check()
         _require_free("API", API_PORT)
-        self._spawn("Celery", _self_cmd("--run-worker"))
-        self._spawn("API", _self_cmd("--run-api"))
+        self._spawn("Celery", _self_cmd("--run-worker"), "celery.log")
+        self._spawn("API", _self_cmd("--run-api"), "api.log")
 
     def start_all(self, secrets: dict) -> None:
         self.prepare(secrets)
@@ -460,8 +484,7 @@ def _run_gui(sup: Supervisor, secrets: dict) -> int:
         try:
             sup.start_all(secrets)
             api = dict(sup.procs)["API"]
-            if not _wait_for(lambda: _api_healthy() or sup.stop.is_set(), api, 90):
-                raise StartupError("API", "API 90 saniye içinde /health yanıtı vermedi")
+            _wait_ready("API", lambda: _api_healthy() or sup.stop.is_set(), api, 90, "api.log")
             sup._check()
             window.load_url(f"{API_URL}/?v={int(time.time())}")
         except Aborted:
@@ -486,8 +509,7 @@ def _run_gui(sup: Supervisor, secrets: dict) -> int:
 
 def _run_backend_only(sup: Supervisor, secrets: dict) -> int:
     sup.start_all(secrets)
-    if not _wait_for(_api_healthy, dict(sup.procs)["API"], 90):
-        raise StartupError("API", "API 90 saniye içinde /health yanıtı vermedi")
+    _wait_ready("API", _api_healthy, dict(sup.procs)["API"], 90, "api.log")
     ready = f"GHOSTMAP_READY api={API_URL}"
     log.info(ready)
     if sys.stdout is not None:

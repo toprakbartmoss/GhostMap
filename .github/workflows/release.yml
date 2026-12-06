@@ -18,7 +18,12 @@ permissions:
 jobs:
   deb:
     runs-on: ubuntu-latest
-    container: ubuntu:26.04
+    container:
+      image: ubuntu:26.04
+      options: --init   # reaps orphaned children (no zombie postgres processes)
+    defaults:
+      run:
+        shell: bash     # the container default is dash (sh -e), which has no [[ ]]
     timeout-minutes: 45
     env:
       DEBIAN_FRONTEND: noninteractive
@@ -104,11 +109,12 @@ jobs:
         if: always()
         run: |
           pkill -TERM -u tester -f ghostmap_launcher || true
+          left() { ps -u tester -o stat=,pid=,args= | awk '$1 !~ /^Z/' | grep -E 'postgres|redis-server|uvicorn|celery|ghostmap_launcher' || true; }
           for i in $(seq 1 30); do
-            pgrep -u tester -f 'postgres|redis-server|uvicorn|celery|ghostmap_launcher' >/dev/null || { echo "clean shutdown"; exit 0; }
+            [[ -z "$(left)" ]] && { echo "clean shutdown"; exit 0; }
             sleep 1
           done
-          echo "leftover processes:"; pgrep -u tester -af 'postgres|redis-server|uvicorn|celery|ghostmap_launcher'
+          echo "leftover processes:"; left
           exit 1
 
   windows:
@@ -199,8 +205,13 @@ jobs:
       - name: Logs (on failure)
         if: failure()
         run: |
-          foreach ($f in @("$env:RUNNER_TEMP\setup.log", "$env:RUNNER_TEMP\gm.out", "$env:RUNNER_TEMP\gm.err") + (Get-ChildItem "$env:LOCALAPPDATA\GhostMap\logs" -ErrorAction SilentlyContinue).FullName) {
-            if (Test-Path $f) { "::group::$f"; Get-Content $f -Tail 80; "::endgroup::" }
+          $logs = "$env:LOCALAPPDATA\GhostMap\logs"
+          $files = @("$env:RUNNER_TEMP\setup.log", "$env:RUNNER_TEMP\gm.out", "$env:RUNNER_TEMP\gm.err") +
+            @("launcher", "postgres", "redis", "celery", "api" | ForEach-Object { "$logs\$_.log" })
+          foreach ($f in $files) {
+            "::group::$f"
+            if (Test-Path $f) { Get-Content $f -Tail 80 } else { "(missing)" }
+            "::endgroup::"
           }
 
       - name: Stop and check cleanup
