@@ -73,6 +73,13 @@ const el = {
     btnCalcRoute: document.getElementById("btn-calc-route"),
     btnClearRoute: document.getElementById("btn-clear-route"),
     routeSummary: document.getElementById("route-summary"),
+    mapillaryStatus: document.getElementById("mapillary-status"),
+    mapillaryToken: document.getElementById("mapillary-token"),
+    btnTokenToggle: document.getElementById("btn-token-toggle"),
+    btnTokenSave: document.getElementById("btn-token-save"),
+    btnTokenClear: document.getElementById("btn-token-clear"),
+    mapillaryUrl: document.getElementById("mapillary-url"),
+    btnUrlCopy: document.getElementById("btn-url-copy"),
     btnBasemap: document.getElementById("btn-basemap"),
     mapLoadingPill: document.getElementById("map-loading-pill"),
     mapDiv: document.getElementById("map"),
@@ -329,6 +336,47 @@ async function fetchHealth() {
     } catch (err) {
         el.apiBadge.textContent = "API Bağlantı Yok";
         el.apiBadge.className = "badge warn";
+    }
+}
+
+function renderMapillaryStatus(data) {
+    el.mapillaryStatus.textContent = data.mapillary_enabled
+        ? `Açık ${data.mapillary_token_hint || ""}`.trim()
+        : "Kapalı";
+}
+
+async function loadSettings() {
+    try {
+        const resp = await fetch("/settings");
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        renderMapillaryStatus(await resp.json());
+    } catch (err) {
+        el.mapillaryStatus.textContent = "Okunamadı";
+    }
+}
+
+async function saveMapillaryToken(token) {
+    el.btnTokenSave.disabled = el.btnTokenClear.disabled = true;
+    try {
+        const resp = await fetch("/settings/mapillary", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ token }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+            const detail = typeof data.detail === "string" ? data.detail : "Jeton biçimi geçersiz.";
+            showAlert(detail, "error");
+            return;
+        }
+        el.mapillaryToken.value = "";
+        renderMapillaryStatus(data);
+        showAlert(data.message, "info");
+        fetchHealth();
+    } catch (err) {
+        showAlert("Jeton kaydedilemedi: sunucuya ulaşılamadı.", "error");
+    } finally {
+        el.btnTokenSave.disabled = el.btnTokenClear.disabled = false;
     }
 }
 
@@ -612,6 +660,7 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
         btn.classList.add("active");
         state.activeTab = btn.dataset.tab;
         document.getElementById(`tab-${state.activeTab}`).classList.add("active");
+        if (state.activeTab === "settings") loadSettings();
     });
 });
 
@@ -619,7 +668,7 @@ map.on("click", (e) => {
     const { lat, lng } = e.latlng;
     if (state.activeTab === "scan") {
         setScanCenter(lat, lng, false);
-    } else {
+    } else if (state.activeTab === "route") {
         setRouteWaypoint(state.nextRoutePoint, lat, lng);
         state.nextRoutePoint = state.nextRoutePoint === "A" ? "B" : "A";
     }
@@ -696,6 +745,41 @@ el.hourSlider.addEventListener("input", () => {
 
 el.privacyWeight.addEventListener("input", () => {
     el.privacyVal.textContent = Number(el.privacyWeight.value).toFixed(1);
+});
+
+el.btnTokenToggle.addEventListener("click", () => {
+    const hidden = el.mapillaryToken.type === "password";
+    el.mapillaryToken.type = hidden ? "text" : "password";
+    el.btnTokenToggle.textContent = hidden ? "Gizle" : "Göster";
+});
+
+el.btnTokenSave.addEventListener("click", () => {
+    const token = el.mapillaryToken.value.trim();
+    if (!token) {
+        showAlert("Önce bir jeton girin ya da mevcut jetonu kaldırın.", "error");
+        return;
+    }
+    saveMapillaryToken(token);
+});
+
+el.btnTokenClear.addEventListener("click", () => saveMapillaryToken(""));
+
+el.btnUrlCopy.addEventListener("click", async () => {
+    try {
+        await navigator.clipboard.writeText(el.mapillaryUrl.value);
+        showAlert("Adres panoya kopyalandı.", "info");
+    } catch (err) {
+        // WebView without clipboard permission: leave the text selected so Ctrl+C works.
+        el.mapillaryUrl.focus();
+        el.mapillaryUrl.select();
+        let copied = false;
+        try {
+            copied = document.execCommand("copy");
+        } catch (e) {
+            copied = false;
+        }
+        showAlert(copied ? "Adres panoya kopyalandı." : "Adres seçildi; Ctrl+C ile kopyalayabilirsiniz.", "info");
+    }
 });
 
 el.btnCalcRoute.addEventListener("click", calculateGhostRoute);

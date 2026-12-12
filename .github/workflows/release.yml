@@ -172,6 +172,8 @@ jobs:
             return $c
           }
           $leftover = $false
+          # Clean-machine PATH: the runner's tool dirs (Strawberry Perl, MSYS2, ...) would hide missing DLLs.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $p = Start-Process "$env:GHOSTMAP_DIR\GhostMap.exe" -ArgumentList "--backend-only" -PassThru `
             -RedirectStandardOutput "$env:RUNNER_TEMP\gm.out" -RedirectStandardError "$env:RUNNER_TEMP\gm.err"
           try {

@@ -28,6 +28,7 @@
             <div class="tabs">
                 <button class="tab-btn active" data-tab="scan">Alan Tarama & Analiz</button>
                 <button class="tab-btn" data-tab="route">Ghost Rota</button>
+                <button class="tab-btn" data-tab="settings">Ayarlar</button>
             </div>
 
             <div class="sidebar-body">
@@ -172,6 +173,37 @@
                         <div class="card-title">Rota Analiz Sonucu</div>
                         <div id="route-summary" class="inspector-empty">
                             Henüz rota hesaplanmadı. Not: Rota hesaplamadan önce bölgenin taranmış olması gerekir.
+                        </div>
+                    </div>
+                </div>
+
+                <!-- TAB 3: SETTINGS -->
+                <div class="tab-pane" id="tab-settings">
+                    <div class="card">
+                        <div class="card-title">
+                            <span>Mapillary</span>
+                            <span class="card-pill" id="mapillary-status">...</span>
+                        </div>
+                        <div class="hint-box">
+                            İsteğe bağlıdır. Taramalara sokak seviyesi görüntü ekleyerek kamera tespitini güçlendirir. Her kullanıcının kendi <strong>ücretsiz</strong> Mapillary jetonuna ihtiyacı vardır; jeton yoksa tarama yalnızca OSM verisiyle çalışır.
+                        </div>
+                        <div class="field">
+                            <label for="mapillary-token">Erişim jetonu</label>
+                            <div class="search-row">
+                                <input type="password" id="mapillary-token" autocomplete="off" spellcheck="false" placeholder="MLY|..." />
+                                <button class="btn btn-secondary btn-sm" id="btn-token-toggle" type="button">Göster</button>
+                            </div>
+                        </div>
+                        <div class="btn-row">
+                            <button class="btn btn-primary" id="btn-token-save">Kaydet</button>
+                            <button class="btn btn-secondary" id="btn-token-clear">Jetonu Kaldır</button>
+                        </div>
+                        <div class="field">
+                            <label for="mapillary-url">Jeton almak için bu adresi tarayıcınızda açın</label>
+                            <div class="search-row">
+                                <input type="text" id="mapillary-url" value="https://www.mapillary.com/dashboard/developers" readonly />
+                                <button class="btn btn-secondary btn-sm" id="btn-url-copy" type="button">Kopyala</button>
+                            </div>
                         </div>
                     </div>
                 </div>

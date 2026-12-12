@@ -8,7 +8,6 @@ import numpy as np
 from PIL import Image
 import pytest
 
-from app.config import settings
 from app.core.scoring import compute_scores_pure, get_poi_hour_multiplier
 from app.core.spatial import (
     compute_cells_bbox,
@@ -192,7 +191,7 @@ def test_apply_roi_crop_and_cv_graceful_fallback():
 
 @pytest.mark.asyncio
 async def test_mapillary_graceful_degradation_without_token(monkeypatch):
-    monkeypatch.setattr(settings, "mapillary_token", "")
+    monkeypatch.setenv("MAPILLARY_TOKEN", "")
     cells = get_h3_cells_for_radius(41.0082, 28.9784, 150.0, resolution=10)
     bbox = compute_cells_bbox(cells)
 

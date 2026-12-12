@@ -87,6 +87,7 @@ The Windows installer (`GhostMap-Setup-<version>.exe`, built by `packaging/windo
 | **pythonnet** / `clr_loader` (used by pywebview) | 3.2.1 / 0.3.1 | MIT | https://github.com/pythonnet/pythonnet |
 | **Python** (embedded interpreter in `GhostMap.exe`) | 3.14 | **PSF License Version 2** | https://docs.python.org/3/license.html |
 | **PyInstaller** (bootloader in `GhostMap.exe`) | 6.22 | GPL-2.0-or-later with the PyInstaller bootloader exception (the produced executable is not subject to the GPL) | https://github.com/pyinstaller/pyinstaller |
+| **Microsoft Visual C++ Runtime** (`vcruntime140*.dll`, `msvcp140*.dll`, ... in `runtime\pgsql\bin`) | 14.x | Redistributed app-locally under the Visual Studio redistribution terms (Microsoft Software License Terms for the Visual C++ Redistributable) | https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files |
 | Microsoft Edge **WebView2 Runtime** | system component | Microsoft Software License Terms; not redistributed (preinstalled on Windows 10/11) | https://developer.microsoft.com/microsoft-edge/webview2/ |
 
 The Python dependencies bundled into `GhostMap.exe` are those listed in section 2 (`packaging/requirements-runtime.txt`).

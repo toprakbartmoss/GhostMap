@@ -2,7 +2,7 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class BoundingBox(BaseModel):
@@ -110,3 +110,26 @@ class HealthResponse(BaseModel):
     status: str
     mapillary_enabled: bool
     cctv_model_loaded: bool
+
+
+class SettingsResponse(BaseModel):
+    """Current user-editable settings (the token itself is never returned)."""
+
+    mapillary_enabled: bool
+    mapillary_token_hint: str | None = None
+
+
+class MapillaryTokenRequest(BaseModel):
+    """Request payload for PUT /settings/mapillary; an empty token removes the saved one."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    # No whitespace, quotes, '#', '$' or backslashes: the value is written unquoted into .env.
+    token: str = Field(..., max_length=512, pattern=r"^[^\s\"'#$\\]*$")
+
+
+class MapillaryTokenResponse(SettingsResponse):
+    """Result of saving the Mapillary token."""
+
+    validated: bool | None = None
+    message: str

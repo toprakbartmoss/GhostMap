@@ -1,8 +1,10 @@
 """FastAPI application exposing spatial scan, status, map GeoJSON, and ghost routing."""
 
+import logging
 import os
 from pathlib import Path
 import uuid
+from urllib.parse import urlsplit
 
 from celery.result import AsyncResult
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -13,7 +15,8 @@ from starlette.concurrency import run_in_threadpool
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app import __version__
+from app.config import current_mapillary_token, set_env_value, settings
 from app.core.routing import RouteNotFoundError, compute_ghost_route
 from app.core.scoring import query_overlays_geojson, query_scored_segments_geojson
 from app.core.spatial import find_missing_h3_cells
@@ -21,18 +24,26 @@ from app.db.session import get_db
 from app.schemas import (
     GeoJSONFeatureCollection,
     HealthResponse,
+    MapillaryTokenRequest,
+    MapillaryTokenResponse,
     ScanRequest,
     ScanResponse,
     ScanStatusResponse,
+    SettingsResponse,
 )
 from app.workers.celery_app import celery_app
 from app.workers.inflight import claim_cells, job_exists, register_job, release_cells
 from app.workers.tasks import scan_area_task
 
+logger = logging.getLogger(__name__)
+
+MAPILLARY_VALIDATE_URL = "https://graph.mapillary.com/images"
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
+
 app = FastAPI(
     title="GhostMap API",
     description="Multi-parameter spatial activity & surveillance blind-spot engine.",
-    version="0.1.0",
+    version=__version__,
 )
 
 app.add_middleware(
@@ -169,9 +180,106 @@ async def health_check() -> HealthResponse:
     """Return service health and optional CV/Mapillary capability flags."""
     return HealthResponse(
         status="ok",
-        mapillary_enabled=settings.mapillary_enabled,
+        mapillary_enabled=bool(current_mapillary_token()),
         cctv_model_loaded=settings.cctv_model_exists,
     )
+
+
+def _token_hint(token: str) -> str | None:
+    """Return '…' plus the last 4 characters (just '…' for short tokens), or None when unset."""
+    if not token:
+        return None
+    return "…" + token[-4:] if len(token) > 8 else "…"
+
+
+def _settings_payload() -> dict[str, bool | str | None]:
+    token = current_mapillary_token()
+    return {"mapillary_enabled": bool(token), "mapillary_token_hint": _token_hint(token)}
+
+
+def require_local_origin(request: Request) -> None:
+    """Reject cross-origin and DNS-rebinding requests to write endpoints (CORS is `*`)."""
+    if request.url.hostname not in LOCAL_HOSTS:
+        raise HTTPException(status_code=403, detail="Geçersiz Host başlığı.")
+    origin = request.headers.get("origin")
+    if origin is not None:
+        parts = urlsplit(origin)
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            port = None
+        own_port = request.url.port or (443 if request.url.scheme == "https" else 80)
+        if parts.hostname not in LOCAL_HOSTS or port != own_port:
+            raise HTTPException(status_code=403, detail="Geçersiz Origin başlığı.")
+
+
+async def validate_mapillary_token(
+    token: str, client: httpx.AsyncClient | None = None
+) -> bool | None:
+    """Check a token against the Mapillary Graph API: True valid, False rejected, None unverifiable."""
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(
+        transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
+        timeout=httpx.Timeout(10.0),
+    )
+    try:
+        resp = await http_client.get(
+            MAPILLARY_VALIDATE_URL,
+            params={"fields": "id", "limit": 1, "bbox": "28.97,41.00,28.98,41.01"},
+            headers={"Authorization": f"OAuth {token}"},
+        )
+    except httpx.HTTPError:
+        return None
+    finally:
+        if owns_client:
+            await http_client.aclose()
+    if resp.status_code in (401, 403):
+        return False
+    try:
+        error = resp.json().get("error")
+    except (ValueError, AttributeError):
+        error = None
+    if isinstance(error, dict) and error.get("type") == "OAuthException":
+        return False
+    return True if resp.status_code == 200 else None
+
+
+@app.get("/settings", response_model=SettingsResponse, tags=["system"])
+async def get_settings() -> SettingsResponse:
+    """Return whether Mapillary is enabled and a masked hint of the saved token."""
+    return SettingsResponse(**_settings_payload())
+
+
+@app.put(
+    "/settings/mapillary",
+    response_model=MapillaryTokenResponse,
+    dependencies=[Depends(require_local_origin)],
+    tags=["system"],
+)
+async def put_mapillary_token(payload: MapillaryTokenRequest) -> MapillaryTokenResponse:
+    """Validate and save (or, when empty, remove) the Mapillary token in the user's .env."""
+    token = payload.token
+    validated: bool | None = None
+    if not token:
+        message = "Mapillary jetonu kaldırıldı."
+    else:
+        verdict = await validate_mapillary_token(token)
+        if verdict is False:
+            raise HTTPException(status_code=400, detail="Mapillary jetonu geçersiz.")
+        validated = verdict is True
+        message = (
+            "Mapillary jetonu doğrulandı ve kaydedildi."
+            if validated
+            else "Jeton kaydedildi ancak Mapillary'ye ulaşılamadığı için doğrulanamadı."
+        )
+    try:
+        await run_in_threadpool(set_env_value, "MAPILLARY_TOKEN", token or None)
+    except OSError as exc:
+        logger.error("Could not write .env: %s", exc)
+        raise HTTPException(status_code=500, detail="Ayar dosyası yazılamadı.") from exc
+    settings.mapillary_token = token
+    logger.info("Mapillary token %s", "updated" if token else "removed")
+    return MapillaryTokenResponse(**_settings_payload(), validated=validated, message=message)
 
 
 @app.post("/scan", response_model=ScanResponse, tags=["scan"])
