@@ -7,7 +7,7 @@ import math
 import h3
 import httpx
 
-from app.config import settings
+from app.config import current_mapillary_token, settings
 from app.schemas import BoundingBox, MapillaryImage
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,8 @@ async def fetch_mapillary_images_for_cells(
     Returns an empty list without raising if MAPILLARY_TOKEN is missing
     or the Mapillary API cannot be reached (graceful OSM-only degradation).
     """
-    if not settings.mapillary_enabled:
+    token = current_mapillary_token()
+    if not token:
         logger.info("MAPILLARY_TOKEN not configured; continuing in OSM-only mode.")
         return []
 
@@ -71,7 +72,7 @@ async def fetch_mapillary_images_for_cells(
         transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
         timeout=httpx.Timeout(20.0),
     )
-    headers = {"Authorization": f"OAuth {settings.mapillary_token.strip()}"}
+    headers = {"Authorization": f"OAuth {token}"}
 
     collected: dict[str, MapillaryImage] = {}
     tiles = _subdivide_bbox(bbox)

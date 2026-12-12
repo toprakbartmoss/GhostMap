@@ -2,6 +2,11 @@
 
 ### Türkçe
 
+**0.1.1'de yenilikler**
+
+- Windows: temiz bilgisayarlarda "postgis-3.dll yüklenemedi" hatası giderildi (eksik DLL'ler pakete eklendi, Visual C++ çalışma zamanı uygulamayla birlikte gelir).
+- Mapillary jetonu artık uygulamanın içindeki **Ayarlar** sekmesinden girilebilir; `.env` dosyasını düzenlemek gerekmez.
+
 **İndirmeler**
 
 | Dosya | Sistem |
@@ -30,9 +35,14 @@ sudo apt install ./ghostmap_{{VERSION}}_amd64.deb
 | Ayarlar (`.env`) | `~/.config/ghostmap/.env` | `%APPDATA%\GhostMap\.env` |
 | Günlükler | `~/.local/state/ghostmap/logs/` | `%LOCALAPPDATA%\GhostMap\logs\` |
 
-Mapillary taramasını açmak için `.env` dosyasındaki `MAPILLARY_TOKEN=` satırına jetonunuzu yazın ve GhostMap'i yeniden başlatın. Bilgisayarlı görü kütüphaneleri (opencv, onnxruntime, ultralytics) pakete **dahil değildir**; bunlar olmadan uygulama yedek (stub) CV hattıyla çalışır.
+Mapillary taramasını açmak için **Ayarlar** sekmesine ücretsiz Mapillary jetonunuzu yapıştırıp **Kaydet**'e basın; yeniden başlatmak gerekmez. `.env` dosyasındaki `MAPILLARY_TOKEN=` satırı da çalışmaya devam eder. Bilgisayarlı görü kütüphaneleri (opencv, onnxruntime, ultralytics) pakete **dahil değildir**; bunlar olmadan uygulama yedek (stub) CV hattıyla çalışır.
 
 ### English
+
+**What's new in 0.1.1**
+
+- Windows: fixed the "could not load library postgis-3.dll" error on clean PCs (missing DLLs are now bundled, and the Visual C++ runtime ships with the app).
+- The Mapillary token can now be entered in the app's **Ayarlar** (Settings) tab, with no need to edit `.env`.
 
 **Downloads**
 
@@ -56,4 +66,10 @@ Run `GhostMap-Setup-{{VERSION}}.exe`. PostgreSQL, PostGIS, pgRouting and Redis a
 
 **Data and settings**
 
-The paths are listed in the table above. To enable Mapillary scanning, put your token after `MAPILLARY_TOKEN=` in the `.env` file and restart GhostMap. Computer-vision libraries (opencv, onnxruntime, ultralytics) are **not bundled**; without them the app uses its stub CV pipeline.
+| | Ubuntu | Windows |
+| --- | --- | --- |
+| Data (database, models) | `~/.local/share/ghostmap/` | `%LOCALAPPDATA%\GhostMap\` |
+| Settings (`.env`) | `~/.config/ghostmap/.env` | `%APPDATA%\GhostMap\.env` |
+| Logs | `~/.local/state/ghostmap/logs/` | `%LOCALAPPDATA%\GhostMap\logs\` |
+
+To enable Mapillary scanning, paste your free Mapillary token into the **Ayarlar** tab and press **Kaydet**; no restart is needed. The `MAPILLARY_TOKEN=` line in `.env` still works too. Computer-vision libraries (opencv, onnxruntime, ultralytics) are **not bundled**; without them the app uses its stub CV pipeline.

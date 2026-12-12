@@ -22,10 +22,17 @@ RUNTIME = BUILD / "runtime"
 
 # PostgreSQL tree: not needed at runtime.
 PG_STRIP = ("doc", "include", "StackBuilder", "pgAdmin 4", "symbols", "lib/pgxs", "share/doc")
-PG_STRIP_GLOBS = ("bin/wx*.dll", "bin/*.pdb", "lib/*.lib", "lib/*.a", "StackBuilder*.txt")
+PG_STRIP_GLOBS = ("bin/wx*.dll", "bin/stackbuilder.exe", "bin/*.pdb", "lib/*.lib", "lib/*.a", "StackBuilder*.txt",
+                  # PL/Perl, PL/Python, PL/Tcl need perl/python/tcl DLLs that are not bundled; init.sql never uses them.
+                  "lib/*plperl.dll", "lib/*plpython3.dll", "lib/pltcl.dll",
+                  "share/extension/*plperl*", "share/extension/*plpython*", "share/extension/*pltcl*")
 # PostGIS bundle: only postgis + pgrouting are used (docker/postgis/init.sql).
 BUNDLE_COPY = ("bin", "lib", "share/extension", "share/contrib", "gdal-data")
 BUNDLE_LICENSES = ("LICENSE", "version.txt", "pgRouting_version.txt")
+# Files of the PostgreSQL tree the bundle must not overwrite: the bundle's libcurl.dll needs libnghttp2-14.dll
+# and libbrotlidec.dll, which ship in neither archive (the bundle only works where MSYS2/OSGeo4W is on PATH),
+# and libproj (used by postgis-3.dll) loads it. EDB's libcurl.dll only needs Windows system DLLs.
+BUNDLE_KEEP_PG = ("libcurl.dll",)
 BUNDLE_SKIP_DIRS = ("bin/postgisgui",)
 BUNDLE_SKIP_PREFIXES = ("h3", "libMobilityDB", "mobilitydb", "ogr_fdw", "pg_sphere", "pointcloud",
                         "address_standardizer")  # applied to lib/ and share/extension/ file names
@@ -94,7 +101,7 @@ def build_pgsql(pg_zip: Path, bundle_zip: Path) -> None:
     top = next(p for p in extract(bundle_zip, "postgis").iterdir() if p.is_dir())
     for rel in BUNDLE_COPY:
         # Same method as the bundle's own installer script: overlay onto the PostgreSQL tree.
-        shutil.copytree(top / rel, pgsql / rel, dirs_exist_ok=True)
+        shutil.copytree(top / rel, pgsql / rel, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*BUNDLE_KEEP_PG))
     for rel in BUNDLE_SKIP_DIRS:
         rmtree(pgsql, rel)
     for sub in ("lib", "share/extension"):

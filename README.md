@@ -11,7 +11,7 @@ GhostMap analyzes street networks, Points of Interest (POIs), and optional stree
 1. **Uber H3 Resolution 10 Grid (`app/core/spatial.py`)**: Incoming `(lat, lon, radius)` queries are mapped to H3 Resolution 10 hexagons and checked against PostGIS `scanned_cells`.
 2. **Cache-First Execution**: Already-scanned H3 cells are served straight from PostGIS. Only missing cells trigger Overpass API + Mapillary + CV inference.
 3. **Graceful Degradation**:
-   - If `MAPILLARY_TOKEN` is unset, GhostMap skips street imagery and scores accurately using OSM data alone.
+   - If `MAPILLARY_TOKEN` is unset, GhostMap skips street imagery and scores accurately using OSM data alone. The token can be set in the desktop app's **Ayarlar** tab or in `.env`.
    - If `models/cctv_detector.onnx` is absent, `StubCCTVDetector` returns zero CV camera detections without crashing.
    - All CV inference runs strictly in-memory (`BytesIO` + NumPy/OpenCV) with FP16/ONNX support tailored for 4 GB VRAM GPUs (e.g., RTX 3050).
 4. **Ghost Routing (`app/core/routing.py`)**: Uses `pgRouting` (`pgr_dijkstra`) with edge cost `ST_Length(geom) * (1.0 + privacy_weight * POWER(1.0 - ghost_score, 2))` over topologically split `street_segments`.
@@ -129,8 +129,8 @@ curl "http://localhost:8000/route?start_lat=41.0070&start_lon=28.9760&end_lat=41
 Ubuntu 26.04 için kurulabilir masaüstü paketi (logo, uygulama menüsü girdisi ve yerleşik PostgreSQL/Redis yönetimi dahil):
 
 ```bash
-packaging/build_deb.sh                              # dist/ghostmap_0.1.0_amd64.deb üretir
-sudo apt install ./dist/ghostmap_0.1.0_amd64.deb    # bağımlılıklarla birlikte kurar
+packaging/build_deb.sh                              # dist/ghostmap_0.1.1_amd64.deb üretir
+sudo apt install ./dist/ghostmap_0.1.1_amd64.deb    # bağımlılıklarla birlikte kurar
 ```
 
 Kurulumdan sonra uygulama menüsünden **GhostMap**'i açın (veya `ghostmap` komutu). PostgreSQL ve Redis kullanıcıya özel olarak ve yalnızca `127.0.0.1` üzerinde çalıştırılır; uygulama kapanınca durdurulur.
@@ -142,7 +142,7 @@ Kurulumdan sonra uygulama menüsünden **GhostMap**'i açın (veya `ghostmap` ko
 | Günlükler | `~/.local/state/ghostmap/logs/` |
 | Harita karo önbelleği | `~/.cache/ghostmap/tiles/` |
 
-Bilgisayarlı görü kütüphaneleri (opencv, onnxruntime, ultralytics) pakete **dahil değildir**; uygulama bunlar olmadan yedek (stub) CV hattıyla çalışır.
+Mapillary jetonunu uygulamadaki **Ayarlar** sekmesinden girebilirsiniz (isteğe bağlı; `.env` dosyası da çalışmaya devam eder). Bilgisayarlı görü kütüphaneleri (opencv, onnxruntime, ultralytics) pakete **dahil değildir**; uygulama bunlar olmadan yedek (stub) CV hattıyla çalışır.
 
 ### Windows kurucusu (.exe)
 

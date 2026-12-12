@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 import logging
 from typing import Any
 
-from app.config import settings
+from app.config import current_mapillary_token
 from app.core.scoring import compute_and_store_scores_for_bbox
 from app.core.spatial import compute_cells_bbox, mark_cells_scanned
 from app.db.session import create_worker_session_factory
@@ -66,7 +66,7 @@ async def run_scan_pipeline(
             _notify("ingesting_osm", {"missing_cells": len(missing_cells)})
             osm_res = await ingest_osm_for_bbox(session, ingest_bbox)
 
-            _notify("fetching_mapillary", {"mapillary_enabled": settings.mapillary_enabled})
+            _notify("fetching_mapillary", {"mapillary_enabled": bool(current_mapillary_token())})
             images = await fetch_mapillary_images_for_cells(ingest_bbox, missing_cells)
 
             _notify("running_cv", {"image_count": len(images)})

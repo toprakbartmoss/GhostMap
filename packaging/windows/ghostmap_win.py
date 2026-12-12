@@ -318,6 +318,7 @@ class Supervisor:
         self.pg_managed = False
         self.stop = threading.Event()
         self.env = os.environ.copy()
+        self.pg_env = self.env  # replaced in prepare(): PostgreSQL tools get a restricted PATH
 
     def _check(self) -> None:
         if self.stop.is_set():
@@ -336,7 +337,7 @@ class Supervisor:
 
     def _psql(self, db: str, *args: str) -> None:
         _run("PostgreSQL", [self._pg("psql"), "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", PG_USER,
-                            "-d", db, "-v", "ON_ERROR_STOP=1", *args], env=self.env)
+                            "-d", db, "-v", "ON_ERROR_STOP=1", *args], env=self.pg_env)
 
     def prepare(self, secrets: dict) -> None:
         env = self.env
@@ -362,6 +363,14 @@ class Supervisor:
             # If the launcher itself is a PyInstaller child, don't leak its bootloader state to ours.
             PYINSTALLER_RESET_ENVIRONMENT="1",
         )
+        # PostgreSQL tools (and the postgres.exe they start) must only see bundled and Windows system DLLs:
+        # DLLs of other installs on the user's PATH (OSGeo4W, another PostgreSQL, Strawberry Perl, ...)
+        # would otherwise be picked up by postgis-3.dll's dependencies and can break loading.
+        sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
+        self.pg_env = {
+            **env,
+            "PATH": os.pathsep.join([str(PG_BIN), rf"{sysroot}\System32", sysroot, rf"{sysroot}\System32\Wbem"]),
+        }
         rpw = quote(secrets["redis_password"], safe="")
         env["REDIS_URL"] = f"redis://:{rpw}@127.0.0.1:{REDIS_PORT}/0"
         env["CELERY_BROKER_URL"] = f"redis://:{rpw}@127.0.0.1:{REDIS_PORT}/0"
@@ -378,10 +387,10 @@ class Supervisor:
                 with os.fdopen(fd, "w") as f:
                     f.write(password + "\n")
                 _run(step, [self._pg("initdb"), "-D", str(PGDATA), "-U", PG_USER, f"--pwfile={pwfile}",
-                            "--auth=scram-sha-256", "-E", "UTF8", "--no-locale"], env=self.env)
+                            "--auth=scram-sha-256", "-E", "UTF8", "--no-locale"], env=self.pg_env)
             finally:
                 os.unlink(pwfile)
-        status = subprocess.run([self._pg("pg_ctl"), "-D", str(PGDATA), "status"], env=self.env,
+        status = subprocess.run([self._pg("pg_ctl"), "-D", str(PGDATA), "status"], env=self.pg_env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW).returncode
         self.pg_managed = True
@@ -391,12 +400,12 @@ class Supervisor:
             _require_free(step, PG_PORT)
             opts = f"-p {PG_PORT} -c listen_addresses=127.0.0.1"
             _run(step, [self._pg("pg_ctl"), "-D", str(PGDATA), "-l", str(LOG_DIR / "postgres.log"),
-                        "-w", "-t", "90", "start", "-o", opts], env=self.env)
+                        "-w", "-t", "90", "start", "-o", opts], env=self.pg_env)
         self._check()
         exists = subprocess.run(
             [self._pg("psql"), "-h", "127.0.0.1", "-p", str(PG_PORT), "-U", PG_USER, "-d", "postgres",
              "-tAc", f"SELECT 1 FROM pg_database WHERE datname='{PG_DB}'"],
-            capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, env=self.pg_env, stdin=subprocess.DEVNULL,
             creationflags=CREATE_NO_WINDOW)
         if exists.returncode != 0:
             raise StartupError(step, "veritabanı sorgulanamadı: " + exists.stderr.strip())
@@ -450,7 +459,7 @@ class Supervisor:
         if self.pg_managed:
             log.info("[PostgreSQL] durduruluyor")
             subprocess.run([self._pg("pg_ctl"), "-D", str(PGDATA), "stop", "-m", "fast", "-w", "-t", "60"],
-                           env=self.env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           env=self.pg_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
             self.pg_managed = False
 
