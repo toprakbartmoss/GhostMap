@@ -170,6 +170,11 @@ class CrowdDetector:
             self._model = None
         return self._model
 
+    @property
+    def is_available(self) -> bool:
+        """Return True when the YOLO model can actually be loaded."""
+        return self._load_model() is not None
+
     def detect(self, roi_image: np.ndarray) -> tuple[int, int]:
         """Return (person_count, vehicle_count) on the cropped ROI image."""
         model = self._load_model()
@@ -331,6 +336,11 @@ class GhostCVPipeline:
         self.crowd_detector = crowd_detector or CrowdDetector()
         self.cctv_detector = cctv_detector or CCTVDetector()
 
+    @property
+    def is_available(self) -> bool:
+        """Return True when at least one real detector (crowd or CCTV) is loaded."""
+        return self.crowd_detector.is_available or not self.cctv_detector.is_stub
+
     def analyze_image_bytes(self, image_bytes: bytes, image: MapillaryImage) -> CVImageResult:
         """Run full in-memory ROI + Crowd + CCTV inference on downloaded image bytes."""
         decoded = decode_image_bytes(image_bytes)
@@ -366,6 +376,9 @@ class GhostCVPipeline:
         owns_client = client is None
         http_client = client or httpx.AsyncClient(timeout=httpx.Timeout(15.0))
 
+        # Zero counts from a missing crowd model are not observations
+        has_crowd_model = self.crowd_detector.is_available
+        images_processed = 0
         observation_rows: list[dict[str, Any]] = []
         camera_rows: list[dict[str, Any]] = []
 
@@ -379,17 +392,19 @@ class GhostCVPipeline:
                     logger.warning("Skipping Mapillary image %s: %s", img.id, exc)
                     continue
 
+                images_processed += 1
                 point_wkt = f"SRID=4326;POINT({res.lon:.7f} {res.lat:.7f})"
-                observation_rows.append(
-                    {
-                        "image_id": res.image_id,
-                        "person_count": res.person_count,
-                        "vehicle_count": res.vehicle_count,
-                        "camera_count": len(res.cameras),
-                        "compass_angle": res.compass_angle,
-                        "geom": point_wkt,
-                    }
-                )
+                if has_crowd_model:
+                    observation_rows.append(
+                        {
+                            "image_id": res.image_id,
+                            "person_count": res.person_count,
+                            "vehicle_count": res.vehicle_count,
+                            "camera_count": len(res.cameras),
+                            "compass_angle": res.compass_angle,
+                            "geom": point_wkt,
+                        }
+                    )
                 for idx, cam in enumerate(res.cameras):
                     camera_rows.append(
                         {
@@ -441,4 +456,4 @@ class GhostCVPipeline:
         if observation_rows or camera_rows:
             await session.commit()
 
-        return len(observation_rows), len(camera_rows)
+        return images_processed, len(camera_rows)

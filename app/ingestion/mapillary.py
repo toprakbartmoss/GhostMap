@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 import logging
 import math
+from typing import Any
 
 import h3
 import httpx
@@ -13,6 +14,10 @@ from app.schemas import BoundingBox, MapillaryImage
 logger = logging.getLogger(__name__)
 
 MAPILLARY_IMAGES_ENDPOINT = "https://graph.mapillary.com/images"
+MAPILLARY_FEATURES_ENDPOINT = "https://graph.mapillary.com/map_features"
+MAPILLARY_CAMERA_VALUE = "object--cctv-camera"
+MAPILLARY_LIGHT_VALUE = "object--street-light"
+MAPILLARY_FEATURE_LIMIT = 5000  # documented maximum
 MAPILLARY_FIELDS = "id,thumb_1024_url,computed_geometry,compass_angle"
 MAX_BBOX_AREA_DEG2 = 0.008
 
@@ -129,3 +134,57 @@ async def fetch_mapillary_images_for_cells(
             await http_client.aclose()
 
     return list(collected.values())
+
+
+async def fetch_mapillary_features(
+    bbox: BoundingBox,
+    client: httpx.AsyncClient | None = None,
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch CCTV cameras and street lights detected by Mapillary inside `bbox`.
+
+    Returns (status, cameras, lights) with status "off" (no token), "ok", or "failed"
+    (any tile request failed; both lists are then empty). Never raises for API errors.
+    Each item is {"id": str, "lat": float, "lon": float}.
+    """
+    token = current_mapillary_token()
+    if not token:
+        return "off", [], []
+
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(
+        transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
+        timeout=httpx.Timeout(20.0),
+    )
+    found: dict[str, dict[str, dict[str, Any]]] = {MAPILLARY_CAMERA_VALUE: {}, MAPILLARY_LIGHT_VALUE: {}}
+
+    try:
+        for tile in _subdivide_bbox(bbox):
+            resp = await http_client.get(
+                MAPILLARY_FEATURES_ENDPOINT,
+                params={
+                    "bbox": f"{tile.west:.6f},{tile.south:.6f},{tile.east:.6f},{tile.north:.6f}",
+                    "object_values": f"{MAPILLARY_CAMERA_VALUE},{MAPILLARY_LIGHT_VALUE}",
+                    "fields": "id,object_value,geometry",
+                    "limit": MAPILLARY_FEATURE_LIMIT,
+                },
+                headers={"Authorization": f"OAuth {token}"},
+            )
+            resp.raise_for_status()
+            data = resp.json()["data"]
+            if len(data) >= MAPILLARY_FEATURE_LIMIT:
+                logger.warning("Mapillary tile hit the %d feature limit; some are missing.", len(data))
+            for item in data:
+                bucket = found.get(item.get("object_value"))
+                if bucket is None:
+                    continue
+                lon, lat = item["geometry"]["coordinates"][:2]
+                bucket[str(item["id"])] = {"id": str(item["id"]), "lat": float(lat), "lon": float(lon)}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        # Log the type only: some httpx messages echo header values, which carry the token.
+        logger.warning("Mapillary map_features request failed: %s", type(exc).__name__)
+        return "failed", [], []
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+    return "ok", list(found[MAPILLARY_CAMERA_VALUE].values()), list(found[MAPILLARY_LIGHT_VALUE].values())

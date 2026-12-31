@@ -1,4 +1,4 @@
-"""Asynchronous OpenStreetMap Overpass API client and PostGIS UPSERT pipeline."""
+"""Asynchronous OpenStreetMap Overpass API client and payload parser."""
 
 import asyncio
 from collections import Counter
@@ -7,16 +7,11 @@ import math
 from typing import Any
 
 import httpx
-from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.config import settings
-from app.db.models import DetectedCamera, POI, StreetSegment
-from app.schemas import BoundingBox, OSMIngestionResult
+from app.schemas import BoundingBox
 
 logger = logging.getLogger(__name__)
 
-HIGHWAY_REGEX = "^(primary|secondary|tertiary|residential|footway|service)$"
 AMENITY_REGEX = "^(cafe|restaurant|bank|atm|pharmacy|hospital|bar)$"
 OVERPASS_FALLBACK_URL = "https://overpass.kumi.systems/api/interpreter"
 OSM_V06_MAP_URL = "https://api.openstreetmap.org/api/0.6/map.json"
@@ -37,6 +32,7 @@ ALLOWED_HIGHWAYS = frozenset(
         "pedestrian",
     }
 )
+HIGHWAY_REGEX = f"^({'|'.join(sorted(ALLOWED_HIGHWAYS))})$"
 
 POI_BASE_WEIGHTS: dict[str, float] = {
     "hospital": 1.00,
@@ -55,8 +51,9 @@ def build_overpass_query(bbox: BoundingBox) -> str:
     b = f"{bbox.south:.7f},{bbox.west:.7f},{bbox.north:.7f},{bbox.east:.7f}"
     return (
         "[out:json][timeout:45];\n"
+        f'way["highway"~"{HIGHWAY_REGEX}"]({b})->.streets;\n'
         "(\n"
-        f'  way["highway"~"{HIGHWAY_REGEX}"]({b});\n'
+        "  .streets;\n"
         f'  node["man_made"="surveillance"]({b});\n'
         f'  way["man_made"="surveillance"]({b});\n'
         f'  node["amenity"~"{AMENITY_REGEX}"]({b});\n'
@@ -66,6 +63,11 @@ def build_overpass_query(bbox: BoundingBox) -> str:
         ");\n"
         "out body center;\n"
         ">;\n"
+        "out skel qt;\n"
+        # Connectors: every street sharing a node with the ones above, printed without tags.
+        # They only decide where to split, so a way splits identically whatever the bbox.
+        "node(w.streets)->.nodes;\n"
+        f'way(bn.nodes)["highway"~"{HIGHWAY_REGEX}"];\n'
         "out skel qt;\n"
     )
 
@@ -129,16 +131,20 @@ def parse_overpass_payload(
             node_coords[int(el["id"])] = (float(el["lat"]), float(el["lon"]))
 
     highway_ways: list[dict[str, Any]] = []
-    node_usage: Counter[int] = Counter()
+    # Node refs per way id: tagged streets plus untagged connector ways (see build_overpass_query)
+    street_nodes: dict[int, list[int]] = {}
 
     for el in elements:
-        if el.get("type") != "way":
+        if el.get("type") != "way" or not el.get("nodes"):
             continue
         tags = el.get("tags") or {}
-        if tags.get("highway") in ALLOWED_HIGHWAYS and el.get("nodes"):
+        if tags.get("highway") in ALLOWED_HIGHWAYS:
             highway_ways.append(el)
-            for nid in el["nodes"]:
-                node_usage[int(nid)] += 1
+        elif tags:
+            continue
+        street_nodes[int(el["id"])] = el["nodes"]
+
+    node_usage: Counter[int] = Counter(int(nid) for nodes in street_nodes.values() for nid in nodes)
 
     segments: list[dict[str, Any]] = []
     seen_segment_ids: set[int] = set()
@@ -259,7 +265,11 @@ async def _fetch_osm_v06_fallback(
     bbox: BoundingBox,
     client: httpx.AsyncClient,
 ) -> dict[str, Any]:
-    """Fetch full OSM elements via official OpenStreetMap API v0.6 JSON endpoint."""
+    """Fetch full OSM elements via official OpenStreetMap API v0.6 JSON endpoint.
+
+    This API cannot return streets connected outside the bbox, so splitting near the edge
+    may differ from Overpass results. "complete" is False when any tile failed.
+    """
     tiles = _subdivide_bbox_for_osm_v06(bbox)
     deduped: dict[tuple[str, int], dict[str, Any]] = {}
     any_success = False
@@ -278,6 +288,9 @@ async def _fetch_osm_v06_fallback(
             for el in data.get("elements") or []:
                 el_type = str(el.get("type") or "")
                 el_id = el.get("id")
+                # Untagged ways would be mistaken for Overpass connector ways
+                if el_type == "way" and not el.get("tags"):
+                    continue
                 if el_type and el_id is not None:
                     deduped[(el_type, int(el_id))] = el
         except (httpx.HTTPError, ValueError) as exc:
@@ -292,7 +305,7 @@ async def _fetch_osm_v06_fallback(
     if not any_success:
         raise RuntimeError(f"OSM API v0.6 fallback failed: {type(last_exc).__name__}: {last_exc}")
 
-    return {"elements": list(deduped.values())}
+    return {"elements": list(deduped.values()), "complete": last_exc is None}
 
 
 async def fetch_overpass_data(
@@ -323,7 +336,12 @@ async def fetch_overpass_data(
                     timeout=httpx.Timeout(15.0),
                 )
                 resp.raise_for_status()
-                return resp.json()
+                data = resp.json()
+                # Overpass reports runtime errors and timeouts as HTTP 200 with a partial result
+                remark = str(data.get("remark") or "")
+                if "error" in remark.lower() or "timed out" in remark.lower():
+                    raise ValueError(f"partial Overpass response: {remark}")
+                return data
             except (httpx.HTTPError, ValueError) as exc:
                 last_err = f"{type(exc).__name__}: {exc}"
                 logger.warning("Overpass request failed (%s): %s", url, last_err)
@@ -337,66 +355,3 @@ async def fetch_overpass_data(
     finally:
         if owns_client:
             await http_client.aclose()
-
-
-async def _batch_upsert(
-    session: AsyncSession,
-    model: type[Any],
-    rows: list[dict[str, Any]],
-    conflict_col: Any,
-    update_cols: list[str],
-    chunk_size: int = 500,
-) -> int:
-    """Execute chunked PostgreSQL INSERT ... ON CONFLICT DO UPDATE."""
-    if not rows:
-        return 0
-
-    for i in range(0, len(rows), chunk_size):
-        chunk = rows[i : i + chunk_size]
-        stmt = pg_insert(model).values(chunk)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=[conflict_col],
-            set_={col: getattr(stmt.excluded, col) for col in update_cols},
-        )
-        await session.execute(stmt)
-
-    return len(rows)
-
-
-async def ingest_osm_for_bbox(
-    session: AsyncSession,
-    bbox: BoundingBox,
-    client: httpx.AsyncClient | None = None,
-) -> OSMIngestionResult:
-    """Fetch OSM data for a bounding box and UPSERT into PostGIS tables."""
-    payload = await fetch_overpass_data(bbox, client=client)
-    segments, pois, cameras = parse_overpass_payload(payload)
-
-    seg_count = await _batch_upsert(
-        session,
-        StreetSegment,
-        segments,
-        StreetSegment.way_id,
-        ["highway_type", "lit", "source", "target", "geom"],
-    )
-    poi_count = await _batch_upsert(
-        session,
-        POI,
-        pois,
-        POI.osm_id,
-        ["category", "weight", "geom"],
-    )
-    cam_count = await _batch_upsert(
-        session,
-        DetectedCamera,
-        cameras,
-        DetectedCamera.id,
-        ["source", "camera_type", "confidence", "geom"],
-    )
-    await session.commit()
-
-    return OSMIngestionResult(
-        segments_upserted=seg_count,
-        pois_upserted=poi_count,
-        cameras_upserted=cam_count,
-    )

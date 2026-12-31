@@ -1,5 +1,6 @@
 """FastAPI application exposing spatial scan, status, map GeoJSON, and ghost routing."""
 
+from datetime import timedelta
 import logging
 import os
 from pathlib import Path
@@ -13,17 +14,22 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 import httpx
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import __version__
-from app.config import current_mapillary_token, set_env_value, settings
+from app.config import current_language, current_mapillary_token, set_env_value, settings
 from app.core.routing import RouteNotFoundError, compute_ghost_route
 from app.core.scoring import query_overlays_geojson, query_scored_segments_geojson
 from app.core.spatial import find_missing_h3_cells
+from app.db.models import ScannedCell
 from app.db.session import get_db
+from app.i18n import t
 from app.schemas import (
+    CacheResponse,
     GeoJSONFeatureCollection,
     HealthResponse,
+    LanguageRequest,
     MapillaryTokenRequest,
     MapillaryTokenResponse,
     ScanRequest,
@@ -106,9 +112,9 @@ async def proxy_map_tile(
 ) -> Response:
     """Fetch and disk-cache real OSM PNG tiles over IPv4 (shared across dark/light modes)."""
     if style not in ("dark", "osm"):
-        raise HTTPException(status_code=404, detail="Unknown tile style")
+        raise HTTPException(status_code=404, detail=t("unknown_tile_style"))
     if not (0 <= z <= 20) or x < 0 or y < 0:
-        raise HTTPException(status_code=422, detail="Invalid tile coordinates")
+        raise HTTPException(status_code=422, detail=t("invalid_tile"))
 
     cache_path = TILE_CACHE_DIR / "osm" / str(z) / str(x) / f"{y}.png"
     if cache_path.is_file():
@@ -144,7 +150,7 @@ async def proxy_map_tile(
         except httpx.HTTPError:
             continue
 
-    raise HTTPException(status_code=502, detail="Upstream tile server unavailable")
+    raise HTTPException(status_code=502, detail=t("tile_unavailable"))
 
 
 @app.get("/geocode", tags=["spatial"])
@@ -156,13 +162,13 @@ async def geocode_place(
     try:
         resp = await client.get(
             "https://nominatim.openstreetmap.org/search",
-            params={"q": q, "format": "json", "limit": 5},
+            params={"q": q, "format": "json", "limit": 5, "accept-language": current_language()},
             headers={"User-Agent": TILE_USER_AGENT, "Accept": "application/json"},
         )
         resp.raise_for_status()
         items = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status_code=502, detail=f"Konum arama servisi yanıt vermedi: {exc}") from exc
+        raise HTTPException(status_code=502, detail=t("geocode_failed", error=exc)) from exc
 
     return [
         {
@@ -194,13 +200,17 @@ def _token_hint(token: str) -> str | None:
 
 def _settings_payload() -> dict[str, bool | str | None]:
     token = current_mapillary_token()
-    return {"mapillary_enabled": bool(token), "mapillary_token_hint": _token_hint(token)}
+    return {
+        "mapillary_enabled": bool(token),
+        "mapillary_token_hint": _token_hint(token),
+        "language": current_language(),
+    }
 
 
 def require_local_origin(request: Request) -> None:
     """Reject cross-origin and DNS-rebinding requests to write endpoints (CORS is `*`)."""
     if request.url.hostname not in LOCAL_HOSTS:
-        raise HTTPException(status_code=403, detail="Geçersiz Host başlığı.")
+        raise HTTPException(status_code=403, detail=t("bad_host"))
     origin = request.headers.get("origin")
     if origin is not None:
         parts = urlsplit(origin)
@@ -210,7 +220,7 @@ def require_local_origin(request: Request) -> None:
             port = None
         own_port = request.url.port or (443 if request.url.scheme == "https" else 80)
         if parts.hostname not in LOCAL_HOSTS or port != own_port:
-            raise HTTPException(status_code=403, detail="Geçersiz Origin başlığı.")
+            raise HTTPException(status_code=403, detail=t("bad_origin"))
 
 
 async def validate_mapillary_token(
@@ -261,25 +271,61 @@ async def put_mapillary_token(payload: MapillaryTokenRequest) -> MapillaryTokenR
     token = payload.token
     validated: bool | None = None
     if not token:
-        message = "Mapillary jetonu kaldırıldı."
+        message = t("token_removed")
     else:
         verdict = await validate_mapillary_token(token)
         if verdict is False:
-            raise HTTPException(status_code=400, detail="Mapillary jetonu geçersiz.")
+            raise HTTPException(status_code=400, detail=t("token_invalid"))
         validated = verdict is True
-        message = (
-            "Mapillary jetonu doğrulandı ve kaydedildi."
-            if validated
-            else "Jeton kaydedildi ancak Mapillary'ye ulaşılamadığı için doğrulanamadı."
-        )
+        message = t("token_saved" if validated else "token_unverified")
     try:
         await run_in_threadpool(set_env_value, "MAPILLARY_TOKEN", token or None)
     except OSError as exc:
         logger.error("Could not write .env: %s", exc)
-        raise HTTPException(status_code=500, detail="Ayar dosyası yazılamadı.") from exc
+        raise HTTPException(status_code=500, detail=t("env_write_failed")) from exc
     settings.mapillary_token = token
     logger.info("Mapillary token %s", "updated" if token else "removed")
     return MapillaryTokenResponse(**_settings_payload(), validated=validated, message=message)
+
+
+@app.put(
+    "/settings/language",
+    response_model=SettingsResponse,
+    dependencies=[Depends(require_local_origin)],
+    tags=["system"],
+)
+async def put_language(payload: LanguageRequest) -> SettingsResponse:
+    """Persist the UI language in the user's .env."""
+    try:
+        await run_in_threadpool(set_env_value, "UI_LANGUAGE", payload.language)
+    except OSError as exc:
+        logger.error("Could not write .env: %s", exc)
+        raise HTTPException(status_code=500, detail=t("env_write_failed")) from exc
+    return SettingsResponse(**_settings_payload())
+
+
+@app.get("/cache", response_model=CacheResponse, tags=["scan"])
+async def get_cache_status(
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    radius: float = Query(default=500.0, ge=50.0, le=5000.0),
+    db: AsyncSession = Depends(get_db),
+) -> CacheResponse:
+    """Report how much of the requested circle is still valid in the database cache."""
+    all_cells, cached_cells, _ = await find_missing_h3_cells(db, lat=lat, lon=lon, radius_meters=radius)
+    ttl_hours = settings.scan_cache_ttl_hours
+    scanned_at = None
+    if cached_cells:
+        scanned_at = await db.scalar(
+            select(func.min(ScannedCell.last_scanned_at)).where(ScannedCell.h3_index.in_(cached_cells))
+        )
+    return CacheResponse(
+        total_cells=len(all_cells),
+        valid_cells=len(cached_cells),
+        scanned_at=scanned_at,
+        expires_at=scanned_at + timedelta(hours=ttl_hours) if scanned_at and ttl_hours > 0 else None,
+        ttl_hours=ttl_hours,
+    )
 
 
 @app.post("/scan", response_model=ScanResponse, tags=["scan"])
@@ -302,7 +348,7 @@ async def trigger_scan(
             total_cells=len(all_cells),
             cached_cells=len(cached_cells),
             missing_cells=0,
-            message="All H3 Resolution 10 cells in requested radius are cached in PostGIS.",
+            message=t("scan_cached"),
         )
 
     job_id = str(uuid.uuid4())
@@ -314,7 +360,7 @@ async def trigger_scan(
             total_cells=len(all_cells),
             cached_cells=len(cached_cells),
             missing_cells=len(missing_cells),
-            message="All uncached H3 cells in requested radius are already being scanned.",
+            message=t("scan_in_progress"),
         )
 
     try:
@@ -334,7 +380,7 @@ async def trigger_scan(
         total_cells=len(all_cells),
         cached_cells=len(cached_cells),
         missing_cells=len(claimed),
-        message=f"Enqueued scan for {len(claimed)} uncached H3 cells.",
+        message=t("scan_queued", count=len(claimed)),
     )
 
 
@@ -346,7 +392,7 @@ async def get_scan_status(job_id: str) -> ScanStatusResponse:
     state, res_info, res_result = await run_in_threadpool(lambda: (res.state, res.info, res.result))
 
     if state == "PENDING" and not await run_in_threadpool(job_exists, job_id):
-        raise HTTPException(status_code=404, detail="Unknown job_id")
+        raise HTTPException(status_code=404, detail=t("unknown_job"))
 
     if state == "PROGRESS":
         info = res_info if isinstance(res_info, dict) else {}
@@ -372,7 +418,7 @@ async def get_scan_status(job_id: str) -> ScanStatusResponse:
             job_id=job_id,
             state=state,
             stage="failed",
-            error=str(res_info) if res_info is not None else "Task failed",
+            error=t("scan_failed", error=res_info) if res_info is not None else t("task_failed"),
         )
 
     return ScanStatusResponse(

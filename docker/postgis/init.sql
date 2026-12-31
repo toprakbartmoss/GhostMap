@@ -6,8 +6,12 @@ CREATE EXTENSION IF NOT EXISTS pgrouting;
 CREATE TABLE IF NOT EXISTS scanned_cells (
     h3_index VARCHAR(20) PRIMARY KEY,
     resolution SMALLINT NOT NULL DEFAULT 10,
-    last_scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    last_scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    mapillary BOOLEAN NOT NULL DEFAULT FALSE
 );
+
+-- Upgrade path for databases created before the column existed
+ALTER TABLE scanned_cells ADD COLUMN IF NOT EXISTS mapillary BOOLEAN NOT NULL DEFAULT FALSE;
 
 CREATE INDEX IF NOT EXISTS idx_scanned_cells_last_scanned_at
     ON scanned_cells (last_scanned_at);
@@ -98,3 +102,15 @@ CREATE INDEX IF NOT EXISTS idx_cv_observations_geom_gist
 
 CREATE INDEX IF NOT EXISTS idx_cv_observations_geog_gist
     ON cv_observations USING GIST ((geom::geography));
+
+-- 7. Street lights (Mapillary map features)
+CREATE TABLE IF NOT EXISTS street_lights (
+    id VARCHAR(128) PRIMARY KEY,
+    geom GEOMETRY(Point, 4326) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_street_lights_geom_gist
+    ON street_lights USING GIST (geom);
+
+CREATE INDEX IF NOT EXISTS idx_street_lights_geog_gist
+    ON street_lights USING GIST ((geom::geography));

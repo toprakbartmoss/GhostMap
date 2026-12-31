@@ -36,7 +36,10 @@ class Settings(BaseSettings):
 
     # Spatial Caching
     h3_resolution: int = 10
-    scan_cache_ttl_hours: int = 168
+    scan_cache_ttl_hours: int = 24
+
+    # UI / API message language ("en" or "tr")
+    ui_language: str = "en"
 
     # Computer Vision (RTX 3050 4GB VRAM)
     cctv_model_path: str = "models/cctv_detector.onnx"
@@ -66,6 +69,12 @@ def env_file_path() -> Path:
 def current_mapillary_token() -> str:
     """Return the Mapillary token as of now (re-reads .env/environment, so API and worker agree)."""
     return Settings().mapillary_token.strip()
+
+
+def current_language() -> str:
+    """Return the UI language as of now ("en" or "tr"; anything else falls back to "en")."""
+    language = Settings().ui_language.strip().lower()
+    return language if language in ("en", "tr") else "en"
 
 
 def set_env_value(key: str, value: str | None) -> None:

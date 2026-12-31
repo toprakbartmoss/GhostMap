@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.config import current_mapillary_token, settings
 from app.db.models import ScannedCell
 from app.schemas import BoundingBox
 
@@ -61,6 +61,8 @@ async def find_missing_h3_cells(
 ) -> tuple[list[str], list[str], list[str]]:
     """Compare requested H3 cells against PostGIS `scanned_cells` cache.
 
+    While a Mapillary token is configured, cells scanned without Mapillary data count as missing.
+
     Returns:
         (all_cells, cached_cells, missing_cells)
     """
@@ -74,6 +76,8 @@ async def find_missing_h3_cells(
         ScannedCell.h3_index.in_(all_cells),
         ScannedCell.resolution == res,
     )
+    if current_mapillary_token():
+        stmt = stmt.where(ScannedCell.mapillary.is_(True))
     if effective_ttl > 0:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=effective_ttl)
         stmt = stmt.where(ScannedCell.last_scanned_at >= cutoff)
@@ -122,6 +126,7 @@ async def mark_cells_scanned(
     session: AsyncSession,
     h3_indices: Sequence[str],
     resolution: int | None = None,
+    mapillary: bool = False,
 ) -> int:
     """Bulk UPSERT H3 indices into PostGIS `scanned_cells` with current timestamp."""
     if not h3_indices:
@@ -139,6 +144,7 @@ async def mark_cells_scanned(
                 "h3_index": idx,
                 "resolution": res,
                 "last_scanned_at": now,
+                "mapillary": mapillary,
             }
             for idx in chunk
         ]
@@ -148,6 +154,7 @@ async def mark_cells_scanned(
             set_={
                 "resolution": stmt.excluded.resolution,
                 "last_scanned_at": stmt.excluded.last_scanned_at,
+                "mapillary": stmt.excluded.mapillary,
             },
         )
         await session.execute(stmt)

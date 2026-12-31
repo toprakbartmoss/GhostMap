@@ -6,6 +6,7 @@ high port, and stopped again on exit.
 """
 
 import argparse
+import ctypes
 import fcntl
 import json
 import logging
@@ -17,6 +18,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -28,25 +30,33 @@ PG_PORT, REDIS_PORT, API_PORT = 55432, 56379, 58000
 PG_USER = PG_DB = "ghostmap"
 API_URL = f"http://127.0.0.1:{API_PORT}"
 STOP_TIMEOUT = 10
+_libc = ctypes.CDLL("libc.so.6", use_errno=True)  # loaded here: unsafe to do after fork
 
 CONFIG_TEMPLATE = """\
-# GhostMap kullanıcı ayarları.
-# Bu dosyayı düzenledikten sonra GhostMap'i yeniden başlatın.
-# Veritabanı ve Redis ayarları otomatik yönetilir; buraya eklemeyin.
+# GhostMap user settings.
+# Restart GhostMap after editing this file.
+# Database and Redis settings are managed automatically; do not add them here.
 
-# Mapillary erişim jetonu (boş bırakılırsa Mapillary taraması kapalıdır)
+# Mapillary access token (leave empty to scan with OpenStreetMap only)
 MAPILLARY_TOKEN=
 MAPILLARY_MAX_IMAGES_PER_SCAN=40
 
-# Overpass API adresi
+# Interface language: en or tr
+UI_LANGUAGE=en
+
+# Overpass API address
 OVERPASS_URL=https://overpass-api.de/api/interpreter
 
-# Bilgisayarlı görü ayarları
+# Computer vision settings
 CV_CONFIDENCE_THRESHOLD=0.35
 CV_DEVICE=auto
 """
 
 log = logging.getLogger("ghostmap")
+
+
+class Aborted(Exception):
+    """The window was closed while services were still starting."""
 
 
 class StartupError(Exception):
@@ -66,6 +76,35 @@ LOG_DIR = _xdg("XDG_STATE_HOME", ".local/state") / "logs"
 TILE_DIR = _xdg("XDG_CACHE_HOME", ".cache") / "tiles"
 PGDATA = DATA_DIR / "pgdata"
 PG_RUN = PGDATA / "run"
+
+
+_language = "en"
+
+
+def _t(en: str, tr: str) -> str:
+    """Pick the user-facing text for the configured language."""
+    return tr if _language == "tr" else en
+
+
+def _load_language() -> None:
+    """Read UI_LANGUAGE from the config .env; anything but "tr" means English."""
+    global _language
+    try:
+        lines = (CONFIG_DIR / ".env").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "UI_LANGUAGE":
+            _language = "tr" if value.strip().strip("\"'").lower() == "tr" else "en"
+
+
+def _failed_title() -> str:
+    return _t("GhostMap could not start", "GhostMap başlatılamadı")
+
+
+def _see_logs() -> str:
+    return _t("See the log folder for details:", "Ayrıntılar için günlük dizinine bakın:") + f"\n{LOG_DIR}"
 
 
 def _setup_logging() -> None:
@@ -102,7 +141,7 @@ def _show_dialog(kind: str, title: str, text: str) -> None:
         dialog.run()
         dialog.destroy()
     except Exception as exc:  # no display, missing gi, ...
-        log.info("Dialog gösterilemedi (%s): %s %s", exc, title, text)
+        log.info("Could not show dialog (%s): %s %s", exc, title, text)
 
 
 def _run(step: str, cmd: list[str], env: dict | None = None) -> None:
@@ -114,7 +153,7 @@ def _run(step: str, cmd: list[str], env: dict | None = None) -> None:
         except OSError as exc:
             raise StartupError(step, str(exc)) from exc
     if rc != 0:
-        raise StartupError(step, f"komut {rc} koduyla çıktı: {cmd[0]}")
+        raise StartupError(step, _t(f"command exited with code {rc}: {cmd[0]}", f"komut {rc} koduyla çıktı: {cmd[0]}"))
 
 
 def _port_busy(port: int) -> bool:
@@ -125,7 +164,8 @@ def _port_busy(port: int) -> bool:
 
 def _require_free(step: str, port: int) -> None:
     if _port_busy(port):
-        raise StartupError(step, f"127.0.0.1:{port} portu başka bir işlem tarafından kullanılıyor")
+        raise StartupError(step, _t(f"port 127.0.0.1:{port} is in use by another process",
+                                    f"127.0.0.1:{port} portu başka bir işlem tarafından kullanılıyor"))
 
 
 def _load_secrets() -> dict:
@@ -183,10 +223,8 @@ def _api_healthy() -> bool:
 
 def _child_setup() -> None:
     """Runs in each child before exec: own session, and SIGTERM if the launcher dies (even by SIGKILL)."""
-    import ctypes
-
     os.setsid()
-    ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    _libc.prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG (fires when the spawning *thread* exits)
 
 
 class Supervisor:
@@ -194,10 +232,15 @@ class Supervisor:
         self.procs: list[tuple[str, subprocess.Popen]] = []
         self.pg_managed = False
         self.env = os.environ.copy()
+        self.stop = threading.Event()  # set when the window closes during start-up
+
+    def _check(self) -> None:
+        if self.stop.is_set():
+            raise Aborted()
 
     # -- helpers ---------------------------------------------------------
     def _spawn(self, name: str, cmd: list[str], logname: str, **kw) -> subprocess.Popen:
-        log.info("[%s] başlatılıyor: %s", name, cmd[0])
+        log.info("[%s] starting: %s", name, cmd[0])
         out = _logfile(logname)
         proc = subprocess.Popen(
             cmd, stdout=out, stderr=subprocess.STDOUT, env=self.env, preexec_fn=_child_setup, **kw
@@ -241,8 +284,10 @@ class Supervisor:
 
     def start_postgres(self, password: str) -> None:
         step = "PostgreSQL"
+        self._check()
         if not (PG_BIN / "pg_ctl").is_file():
-            raise StartupError(step, f"{PG_BIN} bulunamadı (postgresql-18 kurulu mu?)")
+            raise StartupError(step, _t(f"{PG_BIN} not found (is postgresql-18 installed?)",
+                                        f"{PG_BIN} bulunamadı (postgresql-18 kurulu mu?)"))
         if not (PGDATA / "PG_VERSION").exists():
             fd, pwfile = tempfile.mkstemp(dir=DATA_DIR, prefix=".pgpw")
             try:
@@ -258,30 +303,33 @@ class Supervisor:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         self.pg_managed = True
         if status == 0:
-            log.info("[PostgreSQL] önceki oturumdan çalışan sunucu kullanılıyor")
+            log.info("[PostgreSQL] using the server left running by a previous session")
         else:
             _require_free(step, PG_PORT)
             opts = f"-p {PG_PORT} -c listen_addresses=127.0.0.1 -k {shlex.quote(str(PG_RUN))}"
             _run(step, [self._pg("pg_ctl"), "-D", str(PGDATA), "-l", str(LOG_DIR / "postgres.log"),
                         "-w", "-t", "60", "start", "-o", opts], env=self.env)
+        self._check()
         exists = subprocess.run(
             [self._pg("psql"), "-h", str(PG_RUN), "-p", str(PG_PORT), "-U", PG_USER, "-d", "postgres",
              "-tAc", f"SELECT 1 FROM pg_database WHERE datname='{PG_DB}'"],
             capture_output=True, text=True, env=self.env)
         if exists.returncode != 0:
-            raise StartupError(step, "veritabanı sorgulanamadı: " + exists.stderr.strip())
+            raise StartupError(step, _t("could not query the database: ", "veritabanı sorgulanamadı: ") + exists.stderr.strip())
         if exists.stdout.strip() != "1":
             self._psql("postgres", "-c", f"CREATE DATABASE {PG_DB}")
         init_sql = PREFIX / "share" / "init.sql"
         if not init_sql.is_file():
-            raise StartupError("Veritabanı şeması", f"{init_sql} bulunamadı")
+            raise StartupError(_t("Database schema", "Veritabanı şeması"),
+                               _t(f"{init_sql} not found", f"{init_sql} bulunamadı"))
         self._psql(PG_DB, "-q", "-f", str(init_sql))
 
     def start_redis(self, password: str) -> None:
         step = "Redis"
+        self._check()
         exe = shutil.which("redis-server")
         if not exe:
-            raise StartupError(step, "redis-server bulunamadı")
+            raise StartupError(step, _t("redis-server not found", "redis-server bulunamadı"))
         _require_free(step, REDIS_PORT)
         redis_dir = DATA_DIR / "redis"
         redis_dir.mkdir(mode=0o700, exist_ok=True)
@@ -292,9 +340,11 @@ class Supervisor:
         proc.stdin.write(conf.encode())
         proc.stdin.close()
         if not _wait_for(lambda: _redis_ping(password), proc, 20):
-            raise StartupError(step, "Redis 20 saniye içinde hazır olmadı")
+            raise StartupError(step, _t("Redis was not ready within 20 seconds",
+                                        "Redis 20 saniye içinde hazır olmadı"))
 
     def start_celery_and_api(self) -> None:
+        self._check()
         _require_free("API", API_PORT)
         py = sys.executable
         self._spawn("Celery", [py, "-s", "-c", "import sys; from celery.__main__ import main; sys.exit(main())",
@@ -303,6 +353,18 @@ class Supervisor:
         self._spawn("API", [py, "-s", "-m", "uvicorn", "app.api.main:app", "--host", "127.0.0.1",
                             "--port", str(API_PORT)], "api.log")
 
+    def start_all(self, secrets: dict) -> None:
+        self.start_postgres(secrets["pg_password"])
+        self.start_redis(secrets["redis_password"])
+        self.start_celery_and_api()
+
+    def wait_api(self) -> None:
+        api = dict(self.procs)["API"]
+        if not _wait_for(lambda: _api_healthy() or self.stop.is_set(), api, 90):
+            raise StartupError("API", _t("the API did not answer /health within 90 seconds",
+                                         "API 90 saniye içinde /health yanıtı vermedi"))
+        self._check()
+
     # -- shutdown --------------------------------------------------------
     def shutdown(self) -> None:
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -310,19 +372,19 @@ class Supervisor:
         for name, proc in reversed(self.procs):  # API, Celery, Redis
             if proc.poll() is not None:
                 continue
-            log.info("[%s] durduruluyor", name)
+            log.info("[%s] stopping", name)
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
                 proc.wait(STOP_TIMEOUT)
             except subprocess.TimeoutExpired:
-                log.info("[%s] yanıt vermedi, SIGKILL gönderiliyor", name)
+                log.info("[%s] not responding, sending SIGKILL", name)
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
             except ProcessLookupError:
                 pass
         self.procs.clear()
         if self.pg_managed:
-            log.info("[PostgreSQL] durduruluyor")
+            log.info("[PostgreSQL] stopping")
             subprocess.run([self._pg("pg_ctl"), "-D", str(PGDATA), "stop", "-m", "fast", "-w", "-t", "60"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.pg_managed = False
@@ -342,7 +404,8 @@ def _raise_exit(signum, _frame):
     raise SystemExit(0)
 
 
-def _run_window() -> None:
+def _run_window(sup: Supervisor, secrets: dict) -> None:
+    """Open the window right away (splash) and start the services in a background thread."""
     import gi
 
     gi.require_version("GLib", "2.0")
@@ -364,69 +427,96 @@ def _run_window() -> None:
 
     from app.desktop.main import run_desktop_app
 
-    run_desktop_app()
+    failure: list[Exception] = []
+    booted = threading.Event()
+
+    def boot() -> None:
+        try:
+            sup.start_all(secrets)
+            sup.wait_api()
+        except Aborted:
+            pass
+        except Exception as exc:
+            if not sup.stop.is_set():
+                failure.append(exc)
+                GLib.idle_add(_quit)
+        finally:
+            booted.set()
+        # Never return: PR_SET_PDEATHSIG would stop the services as soon as this thread exits.
+        threading.Event().wait()
+
+    threading.Thread(target=boot, daemon=True).start()
+    try:
+        run_desktop_app(_language)
+    finally:
+        sup.stop.set()  # window closed
+        booted.wait(timeout=180)  # let a step in progress finish before cleaning up
+    if failure:
+        raise failure[0]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghostmap")
     parser.add_argument("--backend-only", action="store_true",
-                        help="servisleri GTK penceresi olmadan başlat (test/headless)")
+                        help="start the services without the GTK window (test/headless)")
     args = parser.parse_args(argv)
     gui = not args.backend_only
 
     try:
         _first_run_files()
+        _load_language()
         _setup_logging()
     except OSError as exc:
-        msg = f"Veri/yapılandırma dizinleri oluşturulamadı: {exc}"
+        msg = _t(f"Could not create the data/configuration directories: {exc}",
+                 f"Veri/yapılandırma dizinleri oluşturulamadı: {exc}")
         print(msg, file=sys.stderr)
         if gui:
-            _show_dialog("error", "GhostMap başlatılamadı", msg)
+            _show_dialog("error", _failed_title(), msg)
         return 1
 
     lock = open(DATA_DIR / "ghostmap.lock", "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
-        log.info("GhostMap zaten çalışıyor")
+        log.info("GhostMap is already running")
+        running = _t("GhostMap is already running", "GhostMap zaten çalışıyor")
         if gui:
-            _show_dialog("info", "GhostMap zaten çalışıyor", "Uygulamanın başka bir örneği açık.")
+            _show_dialog("info", running, _t("Another instance of the application is open.",
+                                             "Uygulamanın başka bir örneği açık."))
         else:
-            print("GhostMap zaten çalışıyor", file=sys.stderr)
+            print(running, file=sys.stderr)
         return 0
 
     sup = Supervisor()
     signal.signal(signal.SIGINT, _raise_exit)
     signal.signal(signal.SIGTERM, _raise_exit)
     try:
-        log.info("GhostMap başlıyor (prefix=%s)", PREFIX)
+        log.info("GhostMap starting (prefix=%s)", PREFIX)
         secrets = _load_secrets()
         sup.prepare(secrets)
-        sup.start_postgres(secrets["pg_password"])
-        sup.start_redis(secrets["redis_password"])
-        sup.start_celery_and_api()
         if gui:
-            _run_window()
+            _run_window(sup, secrets)
         else:
-            if not _wait_for(_api_healthy, dict(sup.procs)["API"], 90):
-                raise StartupError("API", "API 90 saniye içinde /health yanıtı vermedi")
+            sup.start_all(secrets)
+            sup.wait_api()
             print(f"GHOSTMAP_READY api={API_URL}", flush=True)
             while all(p.poll() is None for _, p in sup.procs):
                 time.sleep(1)
             dead = [n for n, p in sup.procs if p.poll() is not None]
-            raise StartupError(", ".join(dead), "servis beklenmedik şekilde sonlandı")
+            raise StartupError(", ".join(dead), _t("service stopped unexpectedly",
+                                                   "servis beklenmedik şekilde sonlandı"))
     except StartupError as exc:
-        log.error("HATA: %s", exc)
-        print(f"GhostMap hata: {exc}", file=sys.stderr)
+        log.error("ERROR: %s", exc)
+        print(f"GhostMap error: {exc}", file=sys.stderr)
         if gui:
-            _show_dialog("error", "GhostMap başlatılamadı",
-                         f"Adım: {exc.step}\n{exc.detail}\n\nAyrıntılar için günlük dizinine bakın:\n{LOG_DIR}")
+            _show_dialog("error", _failed_title(),
+                         _t("Step", "Adım") + f": {exc.step}\n{exc.detail}\n\n" + _see_logs())
         return 1
     except Exception as exc:
-        log.exception("Beklenmeyen hata")
+        log.exception("Unexpected error")
         if gui:
-            _show_dialog("error", "GhostMap başlatılamadı",
-                         f"Beklenmeyen hata: {exc}\n\nAyrıntılar için günlük dizinine bakın:\n{LOG_DIR}")
+            _show_dialog("error", _failed_title(),
+                         _t("Unexpected error", "Beklenmeyen hata") + f": {exc}\n\n" + _see_logs())
         return 1
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 0
