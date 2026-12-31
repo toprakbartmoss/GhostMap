@@ -56,60 +56,30 @@ TILE_DIR = LOCAL_ROOT / "cache" / "tiles"
 WEBVIEW_DIR = LOCAL_ROOT / "webview"
 
 CONFIG_TEMPLATE = """\
-# GhostMap kullanıcı ayarları.
-# Bu dosyayı düzenledikten sonra GhostMap'i yeniden başlatın.
-# Veritabanı ve Redis ayarları otomatik yönetilir; buraya eklemeyin.
+# GhostMap user settings.
+# Restart GhostMap after editing this file.
+# Database and Redis settings are managed automatically; do not add them here.
 
-# Mapillary erişim jetonu (boş bırakılırsa Mapillary taraması kapalıdır)
+# Mapillary access token (leave empty to scan with OpenStreetMap only)
 MAPILLARY_TOKEN=
 MAPILLARY_MAX_IMAGES_PER_SCAN=40
 
-# Overpass API adresi
+# Interface language: en or tr
+UI_LANGUAGE=en
+
+# Overpass API address
 OVERPASS_URL=https://overpass-api.de/api/interpreter
 
-# Bilgisayarlı görü ayarları
+# Computer vision settings
 CV_CONFIDENCE_THRESHOLD=0.35
 CV_DEVICE=auto
 """
 
-# Same look as SPLASH_HTML in app/desktop/main.py (not imported: that module needs gi).
-SPLASH_HTML = """<!DOCTYPE html>
-<html lang="tr">
-<head>
-<meta charset="UTF-8" />
-<style>
-  body {
-    margin: 0;
-    height: 100vh;
-    background: #000000;
-    color: #ffffff;
-    font-family: "Segoe UI", system-ui, sans-serif;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 14px;
-  }
-  .spinner {
-    width: 38px;
-    height: 38px;
-    border: 3px solid rgba(255, 255, 255, 0.16);
-    border-top-color: #ffffff;
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-  }
-  .title { font-size: 20px; font-weight: 700; letter-spacing: 0.4px; color: #ffffff; }
-  .sub { font-size: 13px; color: #d4d4d8; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-</style>
-</head>
-<body>
-  <div class="spinner"></div>
-  <div class="title">GhostMap Başlatılıyor...</div>
-  <div class="sub">PostGIS, Redis, Celery ve harita motoruna bağlanılıyor.</div>
-</body>
-</html>
-"""
+# Splash page shared with the Linux window; bundled with the rest of app/static.
+SPLASH_PATH = Path(getattr(sys, "_MEIPASS", INSTALL_DIR)) / "app" / "static" / "splash.html"
+if not FROZEN:
+    SPLASH_PATH = INSTALL_DIR.parent.parent / "app" / "static" / "splash.html"
+SPLASH_MIN_SECONDS = 1.5
 
 log = logging.getLogger("ghostmap")
 
@@ -126,11 +96,40 @@ class Aborted(Exception):
 
 
 # -- small helpers -----------------------------------------------------------------------------
+_language = "en"
+
+
+def _t(en: str, tr: str) -> str:
+    """Pick the user-facing text for the configured language."""
+    return tr if _language == "tr" else en
+
+
+def _load_language() -> None:
+    """Read UI_LANGUAGE from the config .env; anything but "tr" means English."""
+    global _language
+    try:
+        lines = (CONFIG_DIR / ".env").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "UI_LANGUAGE":
+            _language = "tr" if value.strip().strip("\"'").lower() == "tr" else "en"
+
+
+def _failed_title() -> str:
+    return _t("GhostMap could not start", "GhostMap başlatılamadı")
+
+
+def _see_logs() -> str:
+    return _t("See the log folder for details:", "Ayrıntılar için günlük dizinine bakın:") + f"\n{LOG_DIR}"
+
+
 def _message_box(title: str, text: str, error: bool = True) -> None:
     try:
         ctypes.windll.user32.MessageBoxW(0, text, title, 0x10 if error else 0x40)  # MB_OK | ICON
     except Exception:  # not Windows / no desktop
-        log.info("Mesaj kutusu gösterilemedi: %s %s", title, text)
+        log.info("Could not show message box: %s %s", title, text)
 
 
 def _setup_logging() -> None:
@@ -169,7 +168,8 @@ def _run(step: str, cmd: list[str], env: dict | None = None, cwd: Path | None = 
         except OSError as exc:
             raise StartupError(step, str(exc)) from exc
     if rc != 0:
-        raise StartupError(step, f"komut {rc} koduyla çıktı: {Path(str(cmd[0])).name}")
+        name = Path(str(cmd[0])).name
+        raise StartupError(step, _t(f"command exited with code {rc}: {name}", f"komut {rc} koduyla çıktı: {name}"))
 
 
 def _port_busy(port: int) -> bool:
@@ -180,7 +180,8 @@ def _port_busy(port: int) -> bool:
 
 def _require_free(step: str, port: int) -> None:
     if _port_busy(port):
-        raise StartupError(step, f"127.0.0.1:{port} portu başka bir işlem tarafından kullanılıyor")
+        raise StartupError(step, _t(f"port 127.0.0.1:{port} is in use by another process",
+                                    f"127.0.0.1:{port} portu başka bir işlem tarafından kullanılıyor"))
 
 
 def _load_secrets() -> dict:
@@ -228,7 +229,7 @@ def _log_tail(logname: str, lines: int = 20) -> str:
     try:
         text = (LOG_DIR / logname).read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return "(günlük okunamadı)"
+        return _t("(could not read the log)", "(günlük okunamadı)")
     return "\n".join(text.splitlines()[-lines:])
 
 
@@ -236,12 +237,13 @@ def _wait_ready(step: str, check, proc: subprocess.Popen, timeout: float, lognam
     """Wait for check(); if the process died meanwhile, say so (exit code + log tail), else report a timeout."""
     if _wait_for(check, proc, timeout):
         return
+    tail = _t("Last log lines", "Son günlük satırları") + f" ({logname}):\n{_log_tail(logname)}"
     rc = proc.poll()
     if rc is not None:
-        raise StartupError(step, f"süreç beklenmedik şekilde sonlandı (çıkış kodu {rc}). Son günlük satırları "
-                                 f"({logname}):\n{_log_tail(logname)}")
-    raise StartupError(step, f"{timeout:.0f} saniye içinde hazır olmadı. Son günlük satırları "
-                             f"({logname}):\n{_log_tail(logname)}")
+        raise StartupError(step, _t(f"the process exited unexpectedly (exit code {rc}). ",
+                                    f"süreç beklenmedik şekilde sonlandı (çıkış kodu {rc}). ") + tail)
+    raise StartupError(step, _t(f"not ready within {timeout:.0f} seconds. ",
+                                f"{timeout:.0f} saniye içinde hazır olmadı. ") + tail)
 
 
 def _redis_conf(password: str, data_dir: Path, log_dir: Path) -> str:
@@ -303,7 +305,7 @@ def _kill_children_with_me() -> None:
     info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     ok = k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))  # ExtendedLimitInformation
     if not ok or not k32.AssignProcessToJobObject(job, k32.GetCurrentProcess()):
-        log.warning("Job Object oluşturulamadı (hata %d); alt süreçler zorla kapanmayabilir", ctypes.get_last_error())
+        log.warning("Could not create the Job Object (error %d); child processes may survive a forced close", ctypes.get_last_error())
     # The job handle is intentionally never closed: it lives (and kills) with this process.
 
 
@@ -325,7 +327,7 @@ class Supervisor:
             raise Aborted()
 
     def _spawn(self, name: str, cmd: list[str], logname: str, **kw) -> subprocess.Popen:
-        log.info("[%s] başlatılıyor: %s", name, Path(str(cmd[0])).name)
+        log.info("[%s] starting: %s", name, Path(str(cmd[0])).name)
         with _logfile(logname) as out:
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                     env=self.env, creationflags=CREATE_NO_WINDOW, **kw)
@@ -380,7 +382,8 @@ class Supervisor:
         step = "PostgreSQL"
         self._check()
         if not (PG_BIN / "pg_ctl.exe").is_file():
-            raise StartupError(step, f"{PG_BIN} bulunamadı (kurulum bozuk olabilir)")
+            raise StartupError(step, _t(f"{PG_BIN} not found (the installation may be damaged)",
+                                        f"{PG_BIN} bulunamadı (kurulum bozuk olabilir)"))
         if not (PGDATA / "PG_VERSION").exists():
             fd, pwfile = tempfile.mkstemp(dir=DATA_DIR, prefix=".pgpw")
             try:
@@ -395,7 +398,7 @@ class Supervisor:
                                 stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW).returncode
         self.pg_managed = True
         if status == 0:
-            log.info("[PostgreSQL] önceki oturumdan çalışan sunucu kullanılıyor")
+            log.info("[PostgreSQL] using the server left running by a previous session")
         else:
             _require_free(step, PG_PORT)
             opts = f"-p {PG_PORT} -c listen_addresses=127.0.0.1"
@@ -408,11 +411,12 @@ class Supervisor:
             capture_output=True, text=True, env=self.pg_env, stdin=subprocess.DEVNULL,
             creationflags=CREATE_NO_WINDOW)
         if exists.returncode != 0:
-            raise StartupError(step, "veritabanı sorgulanamadı: " + exists.stderr.strip())
+            raise StartupError(step, _t("could not query the database: ", "veritabanı sorgulanamadı: ") + exists.stderr.strip())
         if exists.stdout.strip() != "1":
             self._psql("postgres", "-c", f"CREATE DATABASE {PG_DB}")
         if not INIT_SQL.is_file():
-            raise StartupError("Veritabanı şeması", f"{INIT_SQL} bulunamadı")
+            raise StartupError(_t("Database schema", "Veritabanı şeması"),
+                               _t(f"{INIT_SQL} not found", f"{INIT_SQL} bulunamadı"))
         self._psql(PG_DB, "-q", "-f", str(INIT_SQL))
 
     def start_redis(self, password: str) -> None:
@@ -420,14 +424,15 @@ class Supervisor:
         self._check()
         exe = REDIS_DIR / "redis-server.exe"
         if not exe.is_file():
-            raise StartupError(step, f"{exe} bulunamadı (kurulum bozuk olabilir)")
+            raise StartupError(step, _t(f"{exe} not found (the installation may be damaged)",
+                                        f"{exe} bulunamadı (kurulum bozuk olabilir)"))
         _require_free(step, REDIS_PORT)
         REDIS_DATA.mkdir(parents=True, exist_ok=True)  # dir and heapdir must exist
         conf = _redis_conf(password, REDIS_DATA, LOG_DIR)
         conf_file = REDIS_DATA / "redis.conf"
         conf_file.write_text(conf, encoding="utf-8")
         masked = "\n".join("requirepass ***" if ln.startswith("requirepass ") else ln for ln in conf.splitlines())
-        log.info("[Redis] yapılandırma (%s):\n%s", conf_file, masked)
+        log.info("[Redis] configuration (%s):\n%s", conf_file, masked)
         proc = self._spawn(step, [str(exe), str(conf_file)], "redis.log", cwd=str(REDIS_DATA))
         _wait_ready(step, lambda: _redis_ping(password), proc, 30, "redis.log")
 
@@ -447,17 +452,17 @@ class Supervisor:
         for name, proc in reversed(self.procs):  # API, Celery, Redis
             if proc.poll() is not None:
                 continue
-            log.info("[%s] durduruluyor", name)
+            log.info("[%s] stopping", name)
             proc.terminate()
             try:
                 proc.wait(STOP_TIMEOUT)
             except subprocess.TimeoutExpired:
-                log.info("[%s] yanıt vermedi, sonlandırılıyor", name)
+                log.info("[%s] not responding, killing", name)
                 proc.kill()
                 proc.wait()
         self.procs.clear()
         if self.pg_managed:
-            log.info("[PostgreSQL] durduruluyor")
+            log.info("[PostgreSQL] stopping")
             subprocess.run([self._pg("pg_ctl"), "-D", str(PGDATA), "stop", "-m", "fast", "-w", "-t", "60"],
                            env=self.pg_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
@@ -481,28 +486,34 @@ def _raise_exit(signum, _frame):
 def _run_gui(sup: Supervisor, secrets: dict) -> int:
     import webview
 
-    window = webview.create_window("GhostMap", html=SPLASH_HTML, width=1360, height=860,
-                                   background_color="#000000")
+    splash = SPLASH_PATH.read_text(encoding="utf-8").replace("__LANG__", _language).replace(
+        "__TEXT__", _t("Starting local services…", "Yerel servisler başlatılıyor…"))
+    title = _t("GhostMap: spatial activity and surveillance blind spots",
+               "GhostMap: mekânsal aktiflik ve gözetim kör noktaları")
+    window = webview.create_window(title, html=splash, width=1360, height=860, background_color="#0B1020")
     failure: list[tuple[str, str]] = []
 
     def boot() -> None:
+        shown = time.monotonic()
         try:
             sup.start_all(secrets)
             api = dict(sup.procs)["API"]
             _wait_ready("API", lambda: _api_healthy() or sup.stop.is_set(), api, 90, "api.log")
+            # Keep the splash on screen long enough to be seen; the page fades itself in.
+            sup.stop.wait(max(0.0, shown + SPLASH_MIN_SECONDS - time.monotonic()))
             sup._check()
             window.load_url(f"{API_URL}/?v={int(time.time())}")
         except Aborted:
             pass
         except StartupError as exc:
-            log.error("HATA: %s", exc)
+            log.error("ERROR: %s", exc)
             failure.append((exc.step, exc.detail))
         except Exception as exc:
-            log.exception("Beklenmeyen hata")
-            failure.append(("Beklenmeyen hata", str(exc)))
+            log.exception("Unexpected error")
+            failure.append((_t("Unexpected error", "Beklenmeyen hata"), str(exc)))
         if failure:
-            _message_box("GhostMap başlatılamadı",
-                         f"Adım: {failure[0][0]}\n{failure[0][1]}\n\nAyrıntılar için günlük dizinine bakın:\n{LOG_DIR}")
+            _message_box(_failed_title(),
+                         _t("Step", "Adım") + f": {failure[0][0]}\n{failure[0][1]}\n\n" + _see_logs())
             window.destroy()
 
     booter = threading.Thread(target=boot, daemon=True)
@@ -522,7 +533,7 @@ def _run_backend_only(sup: Supervisor, secrets: dict) -> int:
     while all(p.poll() is None for _, p in sup.procs):
         time.sleep(1)
     dead = [n for n, p in sup.procs if p.poll() is not None]
-    raise StartupError(", ".join(dead), "servis beklenmedik şekilde sonlandı")
+    raise StartupError(", ".join(dead), _t("service stopped unexpectedly", "servis beklenmedik şekilde sonlandı"))
 
 
 def run_api() -> int:
@@ -548,23 +559,26 @@ def main(argv: list[str]) -> int:
         return run_worker()
     gui = "--backend-only" not in argv
 
+    _load_language()
     mutex = _single_instance_mutex()
     if mutex is None:
         if gui:
-            _message_box("GhostMap", "GhostMap zaten çalışıyor.\nUygulamanın başka bir örneği açık.", error=False)
+            _message_box("GhostMap", _t("GhostMap is already running.\nAnother instance of the application is open.",
+                                        "GhostMap zaten çalışıyor.\nUygulamanın başka bir örneği açık."), error=False)
         elif sys.stderr is not None:
-            print("GhostMap zaten çalışıyor", file=sys.stderr)
+            print(_t("GhostMap is already running", "GhostMap zaten çalışıyor"), file=sys.stderr)
         return 0
 
     try:
         _first_run_files()
         _setup_logging()
     except OSError as exc:
-        msg = f"Veri/yapılandırma dizinleri oluşturulamadı: {exc}"
+        msg = _t(f"Could not create the data/configuration directories: {exc}",
+                 f"Veri/yapılandırma dizinleri oluşturulamadı: {exc}")
         if sys.stderr is not None:
             print(msg, file=sys.stderr)
         if gui:
-            _message_box("GhostMap başlatılamadı", msg)
+            _message_box(_failed_title(), msg)
         return 1
 
     _kill_children_with_me()
@@ -572,22 +586,21 @@ def main(argv: list[str]) -> int:
     for name in ("SIGINT", "SIGBREAK", "SIGTERM"):
         signal.signal(getattr(signal, name), _raise_exit)
     try:
-        log.info("GhostMap başlıyor (kurulum=%s)", INSTALL_DIR)
+        log.info("GhostMap starting (install dir=%s)", INSTALL_DIR)
         secrets = _load_secrets()
         return _run_gui(sup, secrets) if gui else _run_backend_only(sup, secrets)
     except StartupError as exc:
-        log.error("HATA: %s", exc)
+        log.error("ERROR: %s", exc)
         if sys.stderr is not None:
-            print(f"GhostMap hata: {exc}", file=sys.stderr)
+            print(f"GhostMap error: {exc}", file=sys.stderr)
         if gui:
-            _message_box("GhostMap başlatılamadı",
-                         f"Adım: {exc.step}\n{exc.detail}\n\nAyrıntılar için günlük dizinine bakın:\n{LOG_DIR}")
+            _message_box(_failed_title(), _t("Step", "Adım") + f": {exc.step}\n{exc.detail}\n\n" + _see_logs())
         return 1
     except Exception as exc:
-        log.exception("Beklenmeyen hata")
+        log.exception("Unexpected error")
         if gui:
-            _message_box("GhostMap başlatılamadı",
-                         f"Beklenmeyen hata: {exc}\n\nAyrıntılar için günlük dizinine bakın:\n{LOG_DIR}")
+            _message_box(_failed_title(),
+                         _t("Unexpected error", "Beklenmeyen hata") + f": {exc}\n\n" + _see_logs())
         return 1
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 0

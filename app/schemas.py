@@ -1,5 +1,6 @@
 """Shared Pydantic v2 schemas across API, ingestion, CV, and spatial modules."""
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -85,6 +86,8 @@ class OSMIngestionResult(BaseModel):
     segments_upserted: int = 0
     pois_upserted: int = 0
     cameras_upserted: int = 0
+    mapillary_cameras: int = 0
+    street_lights: int = 0
 
 
 class GeoJSONFeature(BaseModel):
@@ -117,6 +120,23 @@ class SettingsResponse(BaseModel):
 
     mapillary_enabled: bool
     mapillary_token_hint: str | None = None
+    language: Literal["en", "tr"] = "en"
+
+
+class LanguageRequest(BaseModel):
+    """Request payload for PUT /settings/language."""
+
+    language: Literal["en", "tr"]
+
+
+class CacheResponse(BaseModel):
+    """Freshness of the database cache for a requested circle (GET /cache)."""
+
+    total_cells: int
+    valid_cells: int
+    scanned_at: datetime | None = None
+    expires_at: datetime | None = None
+    ttl_hours: int
 
 
 class MapillaryTokenRequest(BaseModel):

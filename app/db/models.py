@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 
 from geoalchemy2 import Geometry
-from sqlalchemy import BigInteger, DateTime, Float, ForeignKey, Integer, SmallInteger, String, func
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, SmallInteger, String, false, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -25,6 +25,7 @@ class ScannedCell(Base):
         server_default=func.now(),
         index=True,
     )
+    mapillary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
 
 class StreetSegment(Base):
@@ -66,6 +67,18 @@ class DetectedCamera(Base):
     source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     camera_type: Mapped[str] = mapped_column(String(64), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
+    geom: Mapped[Any] = mapped_column(
+        Geometry(geometry_type="POINT", srid=4326, spatial_index=True),
+        nullable=False,
+    )
+
+
+class StreetLight(Base):
+    """Street light reported by Mapillary map features."""
+
+    __tablename__ = "street_lights"
+
+    id: Mapped[str] = mapped_column(String(128), primary_key=True)
     geom: Mapped[Any] = mapped_column(
         Geometry(geometry_type="POINT", srid=4326, spatial_index=True),
         nullable=False,

@@ -1,211 +1,194 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GhostMap — Mekânsal Aktiflik & Gözetim Kör Noktası Motoru</title>
+    <title>GhostMap</title>
+    <link rel="icon" type="image/svg+xml" href="/static/logo.svg" />
     <link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css" />
-    <link rel="stylesheet" href="/static/styles.css?v=20261204" />
+    <link rel="stylesheet" href="/static/styles.css?v=20261231" />
 </head>
 <body>
     <div class="app-shell">
         <aside class="sidebar">
-            <div class="sidebar-header">
+            <header class="sidebar-header">
                 <div class="brand-row">
                     <div class="brand-title">
-                        <span class="brand-dot"></span>
+                        <img src="/static/logo.svg" alt="" width="28" height="28" />
                         <span>GhostMap</span>
                     </div>
-                    <span class="badge ok" id="api-badge">API Hazır</span>
+                    <div class="segmented lang-switch" role="group" data-i18n-title="lang_group">
+                        <button type="button" class="seg-btn lang-btn active" data-lang="en">EN</button>
+                        <button type="button" class="seg-btn lang-btn" data-lang="tr">TR</button>
+                    </div>
                 </div>
-                <div class="brand-sub">Mekânsal Aktiflik, Gözetim & Kör Nokta Analiz Motoru</div>
-                <div class="status-badges">
-                    <span class="badge" id="mapillary-badge">Mapillary: ...</span>
-                    <span class="badge" id="cctv-badge">CCTV Model: ...</span>
+                <div class="source-row">
+                    <span class="chip on" data-i18n-title="source_osm_title">OSM</span>
+                    <button type="button" class="chip" id="mapillary-chip">Mapillary</button>
+                    <span class="api-state" id="api-state"></span>
                 </div>
-            </div>
+            </header>
 
-            <div class="tabs">
-                <button class="tab-btn active" data-tab="scan">Alan Tarama & Analiz</button>
-                <button class="tab-btn" data-tab="route">Ghost Rota</button>
-                <button class="tab-btn" data-tab="settings">Ayarlar</button>
-            </div>
+            <nav class="segmented tabs">
+                <button type="button" class="seg-btn tab-btn active" data-tab="scan" data-i18n="tab_scan">Scan</button>
+                <button type="button" class="seg-btn tab-btn" data-tab="route" data-i18n="tab_route">Route</button>
+                <button type="button" class="seg-btn tab-btn" data-tab="settings" data-i18n="tab_settings">Settings</button>
+            </nav>
 
             <div class="sidebar-body">
-                <div id="alert-banner" class="alert-banner"></div>
+                <div id="alert-banner" class="alert-banner" role="status"></div>
 
                 <!-- TAB 1: SCAN & MAP -->
                 <div class="tab-pane active" id="tab-scan">
-                    <div class="card">
-                        <div class="card-title">
-                            <span>Şehir / Konum Seçimi</span>
-                            <span class="card-pill">H3 Res 10</span>
-                        </div>
-                        <div class="search-row">
-                            <input type="text" id="city-search-input" placeholder="Şehir, ilçe veya semt ara (ör. Ankara, İzmir)..." />
-                            <button class="btn btn-primary btn-sm" id="btn-city-search">Git</button>
+                    <section class="section">
+                        <div class="input-row">
+                            <input type="text" id="city-search-input" data-i18n-placeholder="search_placeholder" />
+                            <button type="button" class="btn btn-secondary" id="btn-city-search" data-i18n="search_go">Go</button>
                         </div>
                         <div class="search-results" id="search-results"></div>
                         <div class="presets">
-                            <button class="chip-btn" data-lat="41.0082" data-lon="28.9784" data-zoom="16">İstanbul</button>
-                            <button class="chip-btn" data-lat="39.9208" data-lon="32.8541" data-zoom="15">Ankara</button>
-                            <button class="chip-btn" data-lat="38.4192" data-lon="27.1287" data-zoom="15">İzmir</button>
-                            <button class="chip-btn" data-lat="41.0369" data-lon="28.9850" data-zoom="16">Taksim</button>
-                            <button class="chip-btn" data-lat="40.9904" data-lon="29.0291" data-zoom="16">Kadıköy</button>
+                            <button type="button" class="chip-btn" data-lat="41.0082" data-lon="28.9784" data-zoom="16">İstanbul</button>
+                            <button type="button" class="chip-btn" data-lat="39.9208" data-lon="32.8541" data-zoom="15">Ankara</button>
+                            <button type="button" class="chip-btn" data-lat="38.4192" data-lon="27.1287" data-zoom="15">İzmir</button>
+                            <button type="button" class="chip-btn" data-lat="41.0369" data-lon="28.9850" data-zoom="16">Taksim</button>
+                            <button type="button" class="chip-btn" data-lat="40.9904" data-lon="29.0291" data-zoom="16">Kadıköy</button>
                         </div>
-                        <div class="hint-box">
-                            Haritada istediğin noktaya <strong>tıklayarak</strong> da tarama merkezini seçebilir, yarıçapı ayarlayıp <strong>Bölgeyi Tara</strong> diyebilirsin.
-                        </div>
-                        <div class="coord-grid">
-                            <div class="field">
-                                <label for="scan-lat">Enlem (Lat)</label>
-                                <input type="number" id="scan-lat" step="0.0001" value="41.0082" />
+                        <p class="hint" data-i18n="map_hint"></p>
+                        <details class="coords">
+                            <summary data-i18n="coords">Coordinates</summary>
+                            <div class="coord-grid">
+                                <div class="field">
+                                    <label for="scan-lat" data-i18n="lat">Latitude</label>
+                                    <input type="number" id="scan-lat" step="0.0001" value="41.0082" />
+                                </div>
+                                <div class="field">
+                                    <label for="scan-lon" data-i18n="lon">Longitude</label>
+                                    <input type="number" id="scan-lon" step="0.0001" value="28.9784" />
+                                </div>
                             </div>
-                            <div class="field">
-                                <label for="scan-lon">Boylam (Lon)</label>
-                                <input type="number" id="scan-lon" step="0.0001" value="28.9784" />
-                            </div>
-                        </div>
+                        </details>
                         <div class="slider-row">
                             <div class="slider-header">
-                                <span>Tarama Yarıçapı</span>
+                                <label for="scan-radius" data-i18n="radius">Scan radius</label>
                                 <span class="slider-val" id="radius-val">350 m</span>
                             </div>
                             <input type="range" id="scan-radius" min="100" max="2000" step="50" value="350" />
                         </div>
-                        <div class="btn-row">
-                            <button class="btn btn-primary" id="btn-scan">Bölgeyi Tara</button>
-                            <button class="btn btn-secondary" id="btn-refresh">Haritayı Yenile</button>
-                        </div>
+                        <button type="button" class="btn btn-primary btn-block" id="btn-scan" data-i18n="scan_button">Scan area</button>
                         <div class="progress-box" id="scan-progress">
-                            <div class="progress-text" id="progress-text">Tarama başlatılıyor...</div>
+                            <div class="progress-text" id="progress-text"></div>
                             <div class="progress-track">
                                 <div class="progress-fill" id="progress-fill"></div>
                             </div>
                         </div>
-                    </div>
+                        <div class="freshness" id="freshness"></div>
+                    </section>
 
-                    <div class="card">
-                        <div class="card-title">Görselleştirme & Saat Dilimi</div>
+                    <section class="section">
+                        <div class="section-head">
+                            <h2 class="section-title" data-i18n="results">Results</h2>
+                            <button type="button" class="icon-btn" id="btn-refresh" data-i18n-title="refresh_title">
+                                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                            </button>
+                        </div>
+                        <div class="stats-grid">
+                            <div><div class="stat-num" id="stat-segments">0</div><div class="stat-label" data-i18n="stat_segments"></div></div>
+                            <div><div class="stat-num" id="stat-ghost">-</div><div class="stat-label" data-i18n="stat_ghost"></div></div>
+                            <div><div class="stat-num" id="stat-cameras">0</div><div class="stat-label" data-i18n="stat_cameras"></div></div>
+                            <div><div class="stat-num" id="stat-pois">0</div><div class="stat-label" data-i18n="stat_pois"></div></div>
+                        </div>
+                    </section>
+
+                    <section class="section">
+                        <h2 class="section-title" data-i18n="map_display">Map display</h2>
                         <div class="field">
-                            <label for="metric-select">Renklendirme Metriği</label>
-                            <select id="metric-select">
-                                <option value="ghost_score">Ghost Score (Kör Nokta / Görünmezlik)</option>
-                                <option value="surveillance_score">Gözetim Yoğunluğu (Surveillance)</option>
-                                <option value="activity_score">Potansiyel Aktiflik (Activity)</option>
-                            </select>
+                            <span class="field-label" data-i18n="metric_label"></span>
+                            <div class="segmented" id="metric-switch" role="group">
+                                <button type="button" class="seg-btn active" data-metric="ghost_score" data-i18n="metric_ghost"></button>
+                                <button type="button" class="seg-btn" data-metric="surveillance_score" data-i18n="metric_surveillance"></button>
+                                <button type="button" class="seg-btn" data-metric="activity_score" data-i18n="metric_activity"></button>
+                            </div>
                         </div>
                         <div class="slider-row">
                             <div class="slider-header">
-                                <label style="display:flex; align-items:center; gap:6px; cursor:pointer; color:#ffffff;">
-                                    <input type="checkbox" id="use-hour-filter" />
-                                    <span>Saatlik POI Çarpanı Uygula</span>
-                                </label>
-                                <span class="slider-val" id="hour-val">Baz</span>
+                                <label class="toggle-item"><input type="checkbox" id="use-hour-filter" /> <span data-i18n="hour_filter"></span></label>
+                                <span class="slider-val" id="hour-val"></span>
                             </div>
                             <input type="range" id="hour-slider" min="0" max="23" step="1" value="22" disabled />
                         </div>
                         <div class="toggle-grid">
-                            <label class="toggle-item"><input type="checkbox" id="layer-streets" checked /> Sokaklar</label>
-                            <label class="toggle-item"><input type="checkbox" id="layer-cameras" checked /> Kameralar</label>
-                            <label class="toggle-item"><input type="checkbox" id="layer-pois" checked /> POI Noktaları</label>
-                            <label class="toggle-item"><input type="checkbox" id="layer-circle" checked /> Tarama Çemberi</label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-streets" checked /> <span data-i18n="layer_streets"></span></label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-cameras" checked /> <span data-i18n="layer_cameras"></span></label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-pois" checked /> <span data-i18n="layer_pois"></span></label>
+                            <label class="toggle-item"><input type="checkbox" id="layer-circle" checked /> <span data-i18n="layer_circle"></span></label>
                         </div>
-                    </div>
+                    </section>
 
-                    <div class="card">
-                        <div class="card-title">Bölge Özeti</div>
-                        <div class="stats-grid">
-                            <div class="stat-box">
-                                <div class="stat-label">Sokak Segmenti</div>
-                                <div class="stat-num" id="stat-segments">0</div>
-                            </div>
-                            <div class="stat-box">
-                                <div class="stat-label">Ort. Ghost Score</div>
-                                <div class="stat-num" id="stat-ghost">-</div>
-                            </div>
-                            <div class="stat-box">
-                                <div class="stat-label">Kamera (OSM/CV)</div>
-                                <div class="stat-num" id="stat-cameras">0</div>
-                            </div>
-                            <div class="stat-box">
-                                <div class="stat-label">POI Sayısı</div>
-                                <div class="stat-num" id="stat-pois">0</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="card">
-                        <div class="card-title">Seçili Segment Detayı</div>
-                        <div id="segment-inspector" class="inspector-empty">
-                            Skor detaylarını görmek için haritada bir sokak çizgisine tıklayın.
-                        </div>
-                    </div>
+                    <section class="section">
+                        <h2 class="section-title" data-i18n="segment_title">Segment details</h2>
+                        <div id="segment-inspector"></div>
+                    </section>
                 </div>
 
                 <!-- TAB 2: GHOST ROUTE -->
                 <div class="tab-pane" id="tab-route">
-                    <div class="card">
-                        <div class="card-title">pgRouting Gizli Rota Planlayıcı</div>
-                        <div class="hint-box">
-                            Haritaya <strong>1. tıklamada Başlangıç (A)</strong>, <strong>2. tıklamada Bitiş (B)</strong> noktasını seçin. İsterseniz pinleri sürükleyebilirsiniz.
-                        </div>
-                        <div class="waypoint-card">
-                            <span class="wp-tag"><span class="wp-dot-a"></span> Başlangıç (A)</span>
-                            <span class="wp-coords" id="wp-a-text">Seçilmedi</span>
-                        </div>
-                        <div class="waypoint-card">
-                            <span class="wp-tag"><span class="wp-dot-b"></span> Bitiş (B)</span>
-                            <span class="wp-coords" id="wp-b-text">Seçilmedi</span>
+                    <section class="section">
+                        <h2 class="section-title" data-i18n="route_title">Ghost route</h2>
+                        <p class="hint" data-i18n="route_hint"></p>
+                        <div class="waypoints">
+                            <div class="waypoint">
+                                <span class="wp-tag"><span class="wp-dot-a"></span> <span data-i18n="route_start"></span></span>
+                                <span class="wp-coords" id="wp-a-text"></span>
+                            </div>
+                            <div class="waypoint">
+                                <span class="wp-tag"><span class="wp-dot-b"></span> <span data-i18n="route_end"></span></span>
+                                <span class="wp-coords" id="wp-b-text"></span>
+                            </div>
                         </div>
                         <div class="slider-row">
                             <div class="slider-header">
-                                <span>Gizlilik Ağırlığı (privacy_weight)</span>
+                                <label for="privacy-weight" data-i18n="privacy_weight"></label>
                                 <span class="slider-val" id="privacy-val">5.0</span>
                             </div>
                             <input type="range" id="privacy-weight" min="0" max="20" step="0.5" value="5.0" />
                         </div>
-                        <button class="btn btn-route" id="btn-calc-route" disabled>Gizli Rota Hesapla</button>
-                        <button class="btn btn-secondary" id="btn-clear-route">Noktaları & Rotayı Temizle</button>
-                    </div>
+                        <button type="button" class="btn btn-route btn-block" id="btn-calc-route" disabled data-i18n="route_calc"></button>
+                        <button type="button" class="btn btn-secondary btn-block" id="btn-clear-route" data-i18n="route_clear"></button>
+                    </section>
 
-                    <div class="card">
-                        <div class="card-title">Rota Analiz Sonucu</div>
-                        <div id="route-summary" class="inspector-empty">
-                            Henüz rota hesaplanmadı. Not: Rota hesaplamadan önce bölgenin taranmış olması gerekir.
-                        </div>
-                    </div>
+                    <section class="section">
+                        <h2 class="section-title" data-i18n="route_result">Route result</h2>
+                        <div id="route-summary"></div>
+                    </section>
                 </div>
 
                 <!-- TAB 3: SETTINGS -->
                 <div class="tab-pane" id="tab-settings">
-                    <div class="card">
-                        <div class="card-title">
-                            <span>Mapillary</span>
-                            <span class="card-pill" id="mapillary-status">...</span>
+                    <section class="section">
+                        <div class="section-head">
+                            <h2 class="section-title">Mapillary</h2>
+                            <span class="chip" id="mapillary-status">…</span>
                         </div>
-                        <div class="hint-box">
-                            İsteğe bağlıdır. Taramalara sokak seviyesi görüntü ekleyerek kamera tespitini güçlendirir. Her kullanıcının kendi <strong>ücretsiz</strong> Mapillary jetonuna ihtiyacı vardır; jeton yoksa tarama yalnızca OSM verisiyle çalışır.
-                        </div>
+                        <p class="hint" data-i18n="mapillary_copy"></p>
                         <div class="field">
-                            <label for="mapillary-token">Erişim jetonu</label>
-                            <div class="search-row">
+                            <label for="mapillary-token" data-i18n="token_label"></label>
+                            <div class="input-row">
                                 <input type="password" id="mapillary-token" autocomplete="off" spellcheck="false" placeholder="MLY|..." />
-                                <button class="btn btn-secondary btn-sm" id="btn-token-toggle" type="button">Göster</button>
+                                <button type="button" class="btn btn-secondary" id="btn-token-toggle"></button>
                             </div>
                         </div>
                         <div class="btn-row">
-                            <button class="btn btn-primary" id="btn-token-save">Kaydet</button>
-                            <button class="btn btn-secondary" id="btn-token-clear">Jetonu Kaldır</button>
+                            <button type="button" class="btn btn-primary" id="btn-token-save" data-i18n="save"></button>
+                            <button type="button" class="btn btn-secondary" id="btn-token-clear" data-i18n="token_remove"></button>
                         </div>
                         <div class="field">
-                            <label for="mapillary-url">Jeton almak için bu adresi tarayıcınızda açın</label>
-                            <div class="search-row">
+                            <label for="mapillary-url" data-i18n="token_url_label"></label>
+                            <div class="input-row">
                                 <input type="text" id="mapillary-url" value="https://www.mapillary.com/dashboard/developers" readonly />
-                                <button class="btn btn-secondary btn-sm" id="btn-url-copy" type="button">Kopyala</button>
+                                <button type="button" class="btn btn-secondary" id="btn-url-copy" data-i18n="copy"></button>
                             </div>
                         </div>
-                    </div>
+                    </section>
                 </div>
             </div>
         </aside>
@@ -213,26 +196,27 @@
         <main class="map-container">
             <div id="map" class="map-dark"></div>
             <div class="map-overlay-top">
-                <span class="map-loading-pill" id="map-loading-pill">Harita yükleniyor...</span>
-                <button class="map-pill" id="btn-basemap">Harita: Karanlık</button>
+                <span class="map-loading-pill" id="map-loading-pill" data-i18n="map_loading"></span>
+                <button type="button" class="map-pill" id="btn-basemap"></button>
             </div>
             <div class="legend">
-                <div class="legend-title" id="legend-title">Ghost Score (Kör Nokta)</div>
+                <div class="legend-title" id="legend-title"></div>
                 <div class="legend-bar" id="legend-bar"></div>
                 <div class="legend-labels">
-                    <span id="legend-low">0.0 (Gözetimli)</span>
-                    <span id="legend-high">1.0 (Kör Nokta)</span>
+                    <span id="legend-low"></span>
+                    <span id="legend-high"></span>
                 </div>
                 <div class="legend-items">
-                    <div class="legend-item"><span class="swatch" style="background:#ef4444;"></span> Kamera (OSM / CV)</div>
-                    <div class="legend-item"><span class="swatch" style="background:#38bdf8;"></span> İlgi Noktası (POI)</div>
-                    <div class="legend-item"><span class="swatch" style="background:#a855f7;"></span> Ghost Rota</div>
+                    <div class="legend-item"><span class="swatch swatch-camera"></span> <span data-i18n="legend_camera"></span></div>
+                    <div class="legend-item"><span class="swatch swatch-poi"></span> <span data-i18n="legend_poi"></span></div>
+                    <div class="legend-item"><span class="swatch swatch-route"></span> <span data-i18n="legend_route"></span></div>
                 </div>
             </div>
         </main>
     </div>
 
     <script src="/static/vendor/leaflet/leaflet.js"></script>
-    <script src="/static/app.js?v=20261204"></script>
+    <script src="/static/i18n.js?v=20261231"></script>
+    <script src="/static/app.js?v=20261231"></script>
 </body>
 </html>

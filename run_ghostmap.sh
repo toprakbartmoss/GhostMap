@@ -163,16 +163,23 @@ for i in $(seq 1 30); do
     sleep 2
 done
 
+# Sema guncellemeleri (idempotent): init.sql yalnizca bos veritabaninda kendiliginden calisir
+docker exec -i ghostmap-postgis psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    <"$SCRIPT_DIR/docker/postgis/init.sql"
+
+# Arayuzden degistirilen ayarlar .env'den okunur; disa aktarilan eski degerler onlari golgelemesin
+FRESH_ENV=(env -u MAPILLARY_TOKEN -u UI_LANGUAGE)
+
 # 5. Celery worker'i arka planda baslat
 echo "[GhostMap] Celery worker baslatiliyor (log: logs/celery.log)..."
-"$VENV_PY" -c "import sys; from celery.__main__ import main; sys.exit(main())" \
+"${FRESH_ENV[@]}" "$VENV_PY" -c "import sys; from celery.__main__ import main; sys.exit(main())" \
     -A app.workers.celery_app worker --loglevel=info --concurrency=4 \
     >"$SCRIPT_DIR/logs/celery.log" 2>&1 &
 CELERY_PID=$!
 
 # 6. FastAPI sunucusunu arka planda baslat
 echo "[GhostMap] FastAPI baslatiliyor (log: logs/api.log)..."
-"$VENV_PY" -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000 \
+"${FRESH_ENV[@]}" "$VENV_PY" -m uvicorn app.api.main:app --host 127.0.0.1 --port 8000 \
     >"$SCRIPT_DIR/logs/api.log" 2>&1 &
 API_PID=$!
 

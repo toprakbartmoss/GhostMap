@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="__LANG__">
+<head>
+<meta charset="UTF-8" />
+<title>GhostMap</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0B1020;
+    color: #E8EEF7;
+    font-family: system-ui, -apple-system, "Segoe UI", Ubuntu, sans-serif;
+  }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  svg { width: 380px; height: 340px; }
+  .cell {
+    fill: #9FF0D6;
+    fill-opacity: 0;
+    stroke: #9FF0D6;
+    stroke-opacity: 0.14;
+    stroke-width: 1.2;
+    animation: ripple 2.8s ease-in-out infinite;
+  }
+  .ghost { animation: float 3.2s ease-in-out infinite; }
+  @keyframes ripple {
+    0%, 60%, 100% { fill-opacity: 0; stroke-opacity: 0.14; }
+    20% { fill-opacity: 0.2; stroke-opacity: 0.7; }
+  }
+  @keyframes float {
+    0%, 100% { transform: translateY(-5px); }
+    50% { transform: translateY(5px); }
+  }
+  h1 { margin: 4px 0 8px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; }
+  p { margin: 0; font-size: 13px; color: #9AA7BF; }
+  @media (prefers-reduced-motion: reduce) {
+    .cell, .ghost { animation: none; }
+  }
+</style>
+</head>
+<body>
+  <svg viewBox="-190 -170 380 340" aria-hidden="true">
+    <g id="cells"></g>
+    <g class="ghost">
+      <!-- ghost from packaging/icons/ghostmap.svg, centred on its own midpoint -->
+      <g transform="scale(0.34) translate(-256 -267)">
+        <path d="M136 232 A120 120 0 0 1 376 232 L376 392 A30 30 0 0 1 316 392 A30 30 0 0 1 256 392 A30 30 0 0 1 196 392 A30 30 0 0 1 136 392 Z" fill="#D8FCEF" stroke="#0B1020" stroke-width="10" stroke-linejoin="round"/>
+        <ellipse cx="216" cy="238" rx="19" ry="27" fill="#0B1020"/>
+        <ellipse cx="296" cy="238" rx="19" ry="27" fill="#0B1020"/>
+      </g>
+    </g>
+  </svg>
+  <h1>GhostMap</h1>
+  <p>__TEXT__</p>
+<script>
+  // Hexagon rings around the centre; each ring lights up a little later than the one inside it.
+  (function () {
+    var group = document.getElementById("cells");
+    var size = 24, rings = 4;
+    for (var q = -rings; q <= rings; q++) {
+      for (var r = Math.max(-rings, -q - rings); r <= Math.min(rings, -q + rings); r++) {
+        var x = size * Math.sqrt(3) * (q + r / 2), y = size * 1.5 * r;
+        var points = [];
+        for (var i = 0; i < 6; i++) {
+          var a = Math.PI / 180 * (60 * i - 90);
+          points.push((x + (size - 2) * Math.cos(a)).toFixed(1) + "," + (y + (size - 2) * Math.sin(a)).toFixed(1));
+        }
+        var ring = (Math.abs(q) + Math.abs(r) + Math.abs(q + r)) / 2;
+        var cell = document.createElementNS("http://www.w3.org/2000/svg", "polygon");
+        cell.setAttribute("points", points.join(" "));
+        cell.setAttribute("class", "cell");
+        cell.style.animationDelay = (ring * 0.22) + "s";
+        cell.style.opacity = String(1 - ring * 0.17);
+        group.appendChild(cell);
+      }
+    }
+  })();
+</script>
+</body>
+</html>

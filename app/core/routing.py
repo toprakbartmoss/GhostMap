@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.i18n import t
 from app.schemas import GeoJSONFeature, GeoJSONFeatureCollection
 
 
@@ -79,23 +80,17 @@ async def compute_ghost_route(
     start_snap = await _find_nearest_vertex(session, start_lat, start_lon)
     end_snap = await _find_nearest_vertex(session, end_lat, end_lon)
     if start_snap is None or end_snap is None:
-        raise RouteNotFoundError("No street graph vertices found near the requested coordinates.")
+        raise RouteNotFoundError(t("route_no_vertices"))
     start_vertex, start_snap_distance_m = start_snap
     end_vertex, end_snap_distance_m = end_snap
 
     if start_snap_distance_m > MAX_SNAP_DISTANCE_M:
-        raise RouteNotFoundError(
-            f"Start point is {start_snap_distance_m:.0f} m from the nearest scanned street; "
-            "scan this area first."
-        )
+        raise RouteNotFoundError(t("route_start_far", meters=f"{start_snap_distance_m:.0f}"))
     if end_snap_distance_m > MAX_SNAP_DISTANCE_M:
-        raise RouteNotFoundError(
-            f"End point is {end_snap_distance_m:.0f} m from the nearest scanned street; "
-            "scan this area first."
-        )
+        raise RouteNotFoundError(t("route_end_far", meters=f"{end_snap_distance_m:.0f}"))
 
     if start_vertex == end_vertex:
-        raise RouteNotFoundError("Start and end snap to the same intersection vertex.")
+        raise RouteNotFoundError(t("route_same_vertex"))
 
     pad_deg = 0.025  # ~2.5 km routing envelope around start/end
     west = max(-180.0, min(start_lon, end_lon) - pad_deg)
@@ -159,7 +154,7 @@ async def compute_ghost_route(
     ).mappings().all()
 
     if not rows:
-        raise RouteNotFoundError("No valid path found between the requested points.")
+        raise RouteNotFoundError(t("route_no_path"))
 
     features: list[GeoJSONFeature] = []
     total_distance_m = 0.0

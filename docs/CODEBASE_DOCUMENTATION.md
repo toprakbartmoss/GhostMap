@@ -131,7 +131,8 @@ sequenceDiagram
 | `MAPILLARY_TOKEN` | `""` | İsteğe bağlı Mapillary OAuth token |
 | `MAPILLARY_MAX_IMAGES_PER_SCAN` | `40` | Bir taramada işlenecek azami sokak görseli |
 | `H3_RESOLUTION` | `10` | Uber H3 ızgara çözünürlüğü (Resolution 10) |
-| `SCAN_CACHE_TTL_HOURS` | `168` | Önbellek geçerlilik süresi (7 gün) |
+| `SCAN_CACHE_TTL_HOURS` | `24` | Önbellek geçerlilik süresi (24 saat) |
+| `UI_LANGUAGE` | `en` | Arayüz ve API mesaj dili (`en` / `tr`; geçersiz değer `en` sayılır) |
 | `CCTV_MODEL_PATH` | `models/cctv_detector.onnx` | Özel ONNX CCTV tespit modeli yolu |
 | `YOLO_MODEL_PATH` | `yolo11n.pt` | Aşama 1 kalabalık/araç tespit modeli |
 | `CV_CONFIDENCE_THRESHOLD` | `0.35` | CV tespitleri için minimum güven eşiği |
@@ -167,10 +168,10 @@ Modüller arası tip güvenliğini sağlayan Pydantic v2 şemaları:
 
 ### Veritabanı Şeması (`docker/postgis/init.sql` & `app/db/models.py`)
 
-`init.sql` hem `postgis` hem `pgrouting` eklentilerini etkinleştirir ve SQLAlchemy 2.0 ORM modelleriyle birebir eşleşen 6 tablo oluşturur:
+`init.sql` hem `postgis` hem `pgrouting` eklentilerini etkinleştirir ve SQLAlchemy 2.0 ORM modelleriyle birebir eşleşen 7 tablo oluşturur:
 
 1. **`scanned_cells` (`ScannedCell`):**
-   - `h3_index VARCHAR(20) PK`, `resolution SMALLINT`, `last_scanned_at TIMESTAMPTZ`.
+   - `h3_index VARCHAR(20) PK`, `resolution SMALLINT`, `last_scanned_at TIMESTAMPTZ`, `mapillary BOOLEAN` (hücre Mapillary verisiyle tarandıysa `true`).
    - `last_scanned_at` üzerinde TTL sorguları için B-tree indeksi bulunur.
 2. **`street_segments` (`StreetSegment`):**
    - `way_id BIGINT PK`, `highway_type VARCHAR(64)`, `lit VARCHAR(32)`, `source BIGINT`, `target BIGINT`, `geom GEOMETRY(LineString, 4326)`.
@@ -180,11 +181,13 @@ Modüller arası tip güvenliğini sağlayan Pydantic v2 şemaları:
    - `osm_id BIGINT PK`, `category VARCHAR(64)`, `weight DOUBLE PRECISION`, `geom GEOMETRY(Point, 4326)`.
    - Node ve Way OSM ID'lerinin çakışmaması için Way kaynaklı POI'ler `-el_id` (negatif) olarak saklanır.
 4. **`detected_cameras` (`DetectedCamera`):**
-   - `id VARCHAR(128) PK` (`osm:node:123` veya `mapillary:<img_id>:<idx>`), `source VARCHAR(32)` (`osm` veya `mapillary_cv`), `camera_type VARCHAR(64)`, `confidence DOUBLE PRECISION`, `geom GEOMETRY(Point, 4326)`.
+   - `id VARCHAR(128) PK` (`osm:node:123`, `mapillary_feature:<id>` veya `mapillary:<img_id>:<idx>`), `source VARCHAR(32)` (`osm`, `mapillary` veya `mapillary_cv`), `camera_type VARCHAR(64)`, `confidence DOUBLE PRECISION`, `geom GEOMETRY(Point, 4326)`.
 5. **`segment_scores` (`SegmentScore`):**
    - `way_id BIGINT PK FK -> street_segments(way_id) ON DELETE CASCADE`, `surveillance_score`, `activity_score`, `ghost_score`, `confidence_level`, `updated_at`.
 6. **`cv_observations` (`CVObservation`):**
    - `image_id VARCHAR(128) PK`, `person_count`, `vehicle_count`, `camera_count`, `compass_angle`, `geom GEOMETRY(Point, 4326)`, `observed_at`.
+7. **`street_lights` (`StreetLight`):**
+   - `id VARCHAR(128) PK`, `geom GEOMETRY(Point, 4326)`; Mapillary harita nesnelerinden gelen sokak lambaları.
 
 **Performans İndeksleme Stratejisi:** Tüm geometri içeren tablolarda hem `GIST (geom)` (bounding-box / `&&` / `<->` KNN operatörleri için) hem de metre bazlı `ST_DWithin(geom::geography, ..., meters)` sorgularının indeks kullanabilmesi için fonksiyonel **`GIST ((geom::geography))`** indeksleri tanımlanmıştır.
 
@@ -204,7 +207,7 @@ Modüller arası tip güvenliğini sağlayan Pydantic v2 şemaları:
   - H3 v4 `average_hexagon_edge_length(res, unit="m")` değerini kullanarak halka adımını $\text{ring\_step} = \sqrt{3} \cdot \text{edge\_len}$ olarak hesaplar ve $k = \max(1, \lceil \text{radius} / \text{ring\_step} \rceil + 1)$ yarıçaplı `h3.grid_disk` üretir.
   - Kenar sokaklarının kesilmemesi için merkezden `radius_meters + edge_length_m` mesafesi içindeki tüm hücreleri filtreleyip sıralı liste döndürür.
 - **`find_missing_h3_cells(...)`:**
-  - Hesaplanan hücreleri `scanned_cells` tablosuyla (`resolution` ve `scan_cache_ttl_hours` kesme tarihi `cutoff` ile) karşılaştırır; `(all_cells, cached_cells, missing_cells)` üçlüsünü döndürür.
+  - Hesaplanan hücreleri `scanned_cells` tablosuyla (`resolution` ve `scan_cache_ttl_hours` kesme tarihi `cutoff` ile) karşılaştırır; `(all_cells, cached_cells, missing_cells)` üçlüsünü döndürür. Mapillary token'ı tanımlıyken `mapillary = false` hücreler eksik sayılır.
 - **`compute_cells_bbox(h3_indices, buffer_meters=50.0)`:**
   - Eksik hücrelerin tüm köşe koordinatlarını (`h3.cell_to_boundary`) birleştirir ve enlem kosinüsüne göre metre cinsinden `buffer_meters` tamponu ekleyerek tek bir `BoundingBox` üretir.
 - **`mark_cells_scanned(...)`:**
@@ -259,18 +262,23 @@ Hem saf Python (`compute_scores_pure`, birim testleri ve tutarlılık için) hem
 
 ### OpenStreetMap İstemcisi (`app/ingestion/osm.py`)
 
-- **Overpass Sorgusu (`build_overpass_query`):** Hedef yollar (`primary`, `secondary`, `tertiary`, `residential`, `footway`, `service`), `man_made=surveillance`, `amenity` POI'leri ve `public_transport=platform` nesnelerini tek sorguda ister (`out body center; >; out skel qt;`).
+- **Overpass Sorgusu (`build_overpass_query`):** `ALLOWED_HIGHWAYS` yolları, `man_made=surveillance`, `amenity` POI'leri ve `public_transport=platform` nesnelerini tek sorguda ister (`out body center; >; out skel qt;`). Ardından bu yollarla düğüm paylaşan tüm yollar etiketsiz olarak (`way(bn...)`) istenir; yalnızca bölme noktalarını belirlerler. Böylece bir yol, bbox ne olursa olsun aynı segment ID ve geometrileriyle bölünür. `remark` alanında hata/zaman aşımı bildiren `200` yanıtlar başarısız sayılır. v0.6 yedeği bbox dışındaki bağlantıları göremez; herhangi bir karosu başarısızsa sonuç `complete=False` olur.
 - **Otomatik Yedekli İstek Akışı (`fetch_overpass_data`):**
   1. `OSM_HEADERS` (`User-Agent: GhostMapDesktop/0.1`, `Accept: application/json`) ve yalnızca IPv4 taşıyıcısı (`local_address="0.0.0.0"`) ile `settings.overpass_url` ve `OVERPASS_FALLBACK_URL` (`overpass.kumi.systems`) uç noktalarını `15s` zaman aşımıyla dener.
   2. Overpass sunucuları yanıt vermezse veya `406`/timeout dönerse otomatik olarak resmi **OpenStreetMap Core API v0.6** (`https://api.openstreetmap.org/api/0.6/map.json`) uç noktasına geçer (`_fetch_osm_v06_fallback`). Yoğun şehir merkezlerinde 50.000 düğüm limitine takılmamak için alanı `max_area_deg2 = 0.00004` boyutunda en fazla 4×4 alt karoya böler ve `(type, id)` çiftlerini tekilleştirir.
 - **Topolojik Ayrıştırıcı (`parse_overpass_payload`):**
   - Yolları `ALLOWED_HIGHWAYS` kümesine göre filtreler.
   - Tüm yolların düğüm kullanım sayısını (`Counter`) çıkarır; 2 veya daha fazla yolun geçtiği ortak kavşak düğümlerinde `_split_way_at_intersections` ile yolu böler. Böylece kavşaklarda kesişen sokaklar `pgRouting` tarafından bağlanabilir.
-  - `POI_BASE_WEIGHTS` tablosuna göre POI ağırlıklarını (`hospital: 1.00`, `public_transport_platform: 0.95`, `restaurant: 0.85`, `cafe/bar: 0.80`, `bank: 0.70`, `pharmacy: 0.65`, `atm: 0.55`) atar ve 500'lük yığınlarla PostGIS'e `UPSERT` eder.
+  - `POI_BASE_WEIGHTS` tablosuna göre POI ağırlıklarını (`hospital: 1.00`, `public_transport_platform: 0.95`, `restaurant: 0.85`, `cafe/bar: 0.80`, `bank: 0.70`, `pharmacy: 0.65`, `atm: 0.55`) atar.
+
+### Kalıcılık (`app/ingestion/persist.py`)
+
+`persist_scan`, tek işlemde yeni veriyi 500'lük yığınlarla `UPSERT` eder ve yeniden taranan H3 hücreleri içinde artık gelmeyen segment, POI, kamera, CV gözlemi ve sokak lambalarını siler (yeniden bölünen yolların eski segmentleri hücre dışında da silinir). OSM sonucu eksikse (`osm_complete=False`) silme yapılmaz ve hücreler taranmış sayılmaz. Mapillary `failed` ise eski Mapillary kameraları ve lambaları korunur, `off` ise silinir. OSM kamerasına 10 m'den yakın Mapillary kameraları atılır; `lit` etiketi olmayan ve 20 m içinde lamba bulunan segmentler `lit='yes'` olur.
 
 ### Mapillary İstemcisi (`app/ingestion/mapillary.py`)
 
-- `settings.mapillary_enabled` (`MAPILLARY_TOKEN`) boşsa hata vermeden hemen `[]` döndürür (**graceful OSM-only degradation**).
+- `MAPILLARY_TOKEN` boşsa hata vermeden hemen `[]` döndürür (**graceful OSM-only degradation**).
+- `fetch_mapillary_features`, `/map_features` uç noktasından CCTV kameraları ve sokak lambalarını çeker; `(status, cameras, lights)` döner (`off` / `ok` / `failed`, herhangi bir karo başarısızsa `failed`).
 - Mapillary Graph API'nin `0.01 deg²` alan sınırını aşmamak için `_subdivide_bbox` ile alanı `<= 0.008 deg²` karolara böler.
 - `https://graph.mapillary.com/images` üzerinden `id,thumb_1024_url,computed_geometry,compass_angle` alanlarını yalnızca IPv4 ile çeker, koordinatları `h3.latlng_to_cell` ile kontrol ederek yalnızca `missing_cells` içindeki görüntüleri alır ve `mapillary_max_images_per_scan` ile sınırlar.
 
@@ -288,6 +296,7 @@ Hem saf Python (`compute_scores_pure`, birim testleri ve tutarlılık için) hem
    - **Aşama 1 (`CrowdDetector`):** `models/yolo11n.onnx` varsa onu, yoksa `yolo11n.pt` ağırlığını lazy-load eder. CUDA mevcutsa 4 GB VRAM tasarrufu için FP16 (`half=True`) modunda çalışır. COCO sınıf `0` (`person`) ve `{1, 2, 3, 5, 7}` (araçlar) sayılarını çıkarır. `ultralytics` kurulu değilse sessizce `(0, 0)` döndürür.
    - **Aşama 2 (`CCTVDetector`):** `models/cctv_detector.onnx` dosyası veya `onnxruntime` yoksa otomatik olarak `StubCCTVDetector` devreye girer ve `[]` döndürür. Model mevcutsa `CUDAExecutionProvider` için `gpu_mem_limit = 1536 MB` (1.5 GB) sınırı koyar, görüntüyü `_resize_letterbox_640` ile `640×640` NCHW tensöre dönüştürür ve IoU tabanlı NMS (`_nms_detections`, eşik `0.45`) uygular.
 4. **Kalıcılık ve VRAM Temizliği (`GhostCVPipeline.process_and_persist_images`):**
+   - Gerçek bir dedektör yoksa görüntüler indirilmez; `cv_observations` yalnızca kalabalık modeli yüklüyken yazılır.
    - Tespit edilen kameraları `source="mapillary_cv"` ile `detected_cameras` tablosuna, kalabalık sayılarını `cv_observations` tablosuna `UPSERT` eder; işlem sonunda CUDA aktifse `torch.cuda.empty_cache()` çağırır.
 
 ---
@@ -297,8 +306,8 @@ Hem saf Python (`compute_scores_pure`, birim testleri ve tutarlılık için) hem
 ### Celery Görevleri (`app/workers/celery_app.py` & `app/workers/tasks.py`)
 
 `scan_area_task` (`ghostmap.scan_area`), `asyncio.run(run_scan_pipeline(...))` üzerinden 5 aşamalı boru hattını yürütür ve her geçişte Celery `PROGRESS` durumunu günceller:
-1. `ingesting_osm`: `ingest_osm_for_bbox`
-2. `fetching_mapillary`: `fetch_mapillary_images_for_cells`
+1. `ingesting_osm`: `fetch_overpass_data`
+2. `fetching_mapillary`: `fetch_mapillary_features`, `fetch_mapillary_images_for_cells`, ardından `persist_scan`
 3. `running_cv`: `GhostCVPipeline.process_and_persist_images`
 4. `scoring_segments`: `compute_and_store_scores_for_bbox`
 5. `caching_cells`: `mark_cells_scanned`
@@ -312,6 +321,8 @@ Hem saf Python (`compute_scores_pure`, birim testleri ve tutarlılık için) hem
 | `GET /tiles/{style}/{z}/{x}/{y}.png` | `dark` (CartoDB Dark Matter) veya `osm` (OSM Standard) karolarını IPv4 üzerinden çekip `cache/tiles/` içine önbellekler |
 | `GET /health` | Servis sağlığı, `mapillary_enabled` ve `cctv_model_loaded` bayraklarını döner |
 | `POST /scan` | H3 Resolution 10 önbelleğini kontrol eder; eksik hücre yoksa anında `"cached"`, varsa Celery görevi başlatıp `"queued"` + `job_id` döner |
+| `GET /cache` | `(lat, lon, radius)` için `total_cells`, `valid_cells`, en eski `scanned_at`, `expires_at`, `ttl_hours` döner |
+| `GET /settings` · `PUT /settings/language` | Mapillary durumu ve dil; dili `.env` içindeki `UI_LANGUAGE` olarak kaydeder |
 | `GET /status/{job_id}` | Celery `AsyncResult` durumunu (`PENDING`, `PROGRESS`, `SUCCESS`, `FAILURE`) döner |
 | `GET /map` | `(lat, lon, radius, hour?)` için skorlanmış sokakları `GeoJSONFeatureCollection` olarak döner |
 | `GET /overlays` | `(lat, lon, radius)` içindeki `detected_cameras` ve `pois` noktalarını `GeoJSONFeatureCollection` olarak döner |

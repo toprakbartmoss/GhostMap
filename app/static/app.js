@@ -1,14 +1,5 @@
 /* GhostMap Interactive Tactical GIS Frontend */
 
-const STAGE_LABELS = {
-    ingesting_osm: "OSM sokak ağı, POI ve kameralar çekiliyor...",
-    fetching_mapillary: "Mapillary sokak görselleri sorgulanıyor...",
-    running_cv: "Bellek içi CV çıkarımı (YOLO11n / CCTV) çalışıyor...",
-    scoring_segments: "PostGIS ST_DWithin ile segment skorları hesaplanıyor...",
-    caching_cells: "H3 Resolution 10 hücreleri önbelleğe kaydediliyor...",
-    completed: "Tarama tamamlandı.",
-};
-
 const STAGE_PROGRESS = {
     PENDING: 12,
     STARTED: 20,
@@ -33,13 +24,23 @@ const state = {
     routeEnd: null,
     nextRoutePoint: "A",
     pollTimer: null,
+    apiOnline: null, // null until /health answers
+    mapillaryEnabled: null,
+    mapillaryHint: null,
+    settingsFailed: false,
+    langChosen: false, // user clicked EN/TR: a late GET /settings must not override it
+    freshness: null, // last GET /cache body
+    selectedSegment: null,
+    route: { status: "idle", meta: null, error: null },
+    alert: null, // { msg: () => string, kind }
+    progress: null, // () => string
 };
 
 // Elements
 const el = {
-    apiBadge: document.getElementById("api-badge"),
-    mapillaryBadge: document.getElementById("mapillary-badge"),
-    cctvBadge: document.getElementById("cctv-badge"),
+    apiState: document.getElementById("api-state"),
+    mapillaryChip: document.getElementById("mapillary-chip"),
+    freshness: document.getElementById("freshness"),
     alertBanner: document.getElementById("alert-banner"),
     citySearchInput: document.getElementById("city-search-input"),
     btnCitySearch: document.getElementById("btn-city-search"),
@@ -53,7 +54,6 @@ const el = {
     scanProgress: document.getElementById("scan-progress"),
     progressText: document.getElementById("progress-text"),
     progressFill: document.getElementById("progress-fill"),
-    metricSelect: document.getElementById("metric-select"),
     useHourFilter: document.getElementById("use-hour-filter"),
     hourSlider: document.getElementById("hour-slider"),
     hourVal: document.getElementById("hour-val"),
@@ -102,7 +102,6 @@ const osmTiles = L.tileLayer("/tiles/osm/{z}/{x}/{y}.png", {
 });
 
 osmTiles.on("loading", () => {
-    el.mapLoadingPill.textContent = "Harita karoları yükleniyor...";
     el.mapLoadingPill.classList.add("visible");
 });
 
@@ -137,14 +136,32 @@ let radiusCircle = null;
 let startMarker = null;
 let endMarker = null;
 
+// Alerts and progress take a function so they can be re-rendered when the language changes.
 function showAlert(msg, kind = "info") {
-    el.alertBanner.textContent = msg;
-    el.alertBanner.className = `alert-banner visible ${kind}`;
+    state.alert = { msg: typeof msg === "function" ? msg : () => msg, kind };
+    renderAlert();
+}
+
+function renderAlert() {
+    el.alertBanner.textContent = state.alert ? state.alert.msg() : "";
+    el.alertBanner.className = state.alert ? `alert-banner visible ${state.alert.kind}` : "alert-banner";
 }
 
 function clearAlert() {
-    el.alertBanner.className = "alert-banner";
-    el.alertBanner.textContent = "";
+    state.alert = null;
+    renderAlert();
+}
+
+// API and OSM text must be escaped before it goes into innerHTML.
+function esc(value) {
+    return String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function kvList(rows) {
+    return `<div class="kv-list">${rows
+        .map(([key, value, color]) =>
+            `<div class="kv-row"><span>${esc(t(key))}</span><span${color ? ` style="color:var(--${color})"` : ""}>${esc(value)}</span></div>`)
+        .join("")}</div>`;
 }
 
 function scoreColor(score, metric) {
@@ -176,18 +193,18 @@ function updateScanCircle() {
 
     centerMarker = L.circleMarker([state.lat, state.lon], {
         radius: 6,
-        color: "#ffffff",
-        fillColor: "#ffffff",
+        color: "#E8EEF7",
+        fillColor: "#E8EEF7",
         fillOpacity: 1,
         weight: 2,
-    }).bindTooltip("Tarama Merkezi");
+    }).bindTooltip(t("scan_center"));
 
     radiusCircle = L.circle([state.lat, state.lon], {
         radius: state.radius,
-        color: "#ffffff",
+        color: "#E8EEF7",
         weight: 1.5,
         dashArray: "6 5",
-        fillColor: "#ffffff",
+        fillColor: "#E8EEF7",
         fillOpacity: 0.06,
     });
 
@@ -201,28 +218,37 @@ function setScanCenter(lat, lon, pan = false, zoom = null) {
     el.scanLat.value = state.lat;
     el.scanLon.value = state.lon;
     updateScanCircle();
+    scheduleFreshness();
     if (pan) {
         map.setView([state.lat, state.lon], zoom ?? Math.max(map.getZoom(), 15));
     }
 }
 
 function updateLegend() {
-    if (state.metric === "ghost_score") {
-        el.legendTitle.textContent = "Ghost Score (Kör Nokta)";
-        el.legendBar.className = "legend-bar";
-        el.legendLow.textContent = "0.0 (Gözetimli)";
-        el.legendHigh.textContent = "1.0 (Kör Nokta)";
-    } else if (state.metric === "surveillance_score") {
-        el.legendTitle.textContent = "Gözetim Yoğunluğu";
-        el.legendBar.className = "legend-bar inverted";
-        el.legendLow.textContent = "0.0 (Düşük)";
-        el.legendHigh.textContent = "1.0 (Yoğun)";
-    } else {
-        el.legendTitle.textContent = "Potansiyel Aktiflik";
-        el.legendBar.className = "legend-bar inverted";
-        el.legendLow.textContent = "0.0 (Sakin)";
-        el.legendHigh.textContent = "1.0 (Kalabalık)";
-    }
+    const [title, low, high, inverted] = {
+        ghost_score: ["legend_ghost", "legend_watched", "legend_blind", false],
+        surveillance_score: ["legend_surveillance", "legend_low", "legend_dense", true],
+        activity_score: ["legend_activity", "legend_quiet", "legend_busy", true],
+    }[state.metric];
+    el.legendTitle.textContent = t(title);
+    el.legendBar.className = inverted ? "legend-bar inverted" : "legend-bar";
+    el.legendLow.textContent = t(low);
+    el.legendHigh.textContent = t(high);
+}
+
+function renderInspector() {
+    const p = state.selectedSegment;
+    el.segmentInspector.innerHTML = p
+        ? kvList([
+            ["segment_id", p.way_id],
+            ["road_class", p.highway_type],
+            ["lit", p.lit ?? t("lit_unknown")],
+            ["ghost_score", p.ghost_score, "emerald"],
+            ["surveillance_score", p.surveillance_score, "crimson"],
+            ["activity_score", p.activity_score, "amber"],
+            ["confidence", p.confidence_level],
+        ])
+        : `<p class="hint">${esc(t("segment_empty"))}</p>`;
 }
 
 function renderStreets(fc) {
@@ -255,27 +281,23 @@ function renderStreets(fc) {
         onEachFeature: (feature, layer) => {
             const p = feature.properties;
             layer.bindPopup(
-                `<strong>Yol #${p.way_id}</strong> (${p.highway_type})<br>` +
-                `Ghost Score: <b>${p.ghost_score}</b><br>` +
-                `Gözetim: <b>${p.surveillance_score}</b> | Aktiflik: <b>${p.activity_score}</b><br>` +
-                `Aydınlatma (lit): ${p.lit ?? "bilinmiyor"}`
+                `<strong>${esc(t("road_title", { id: p.way_id }))}</strong> (${esc(p.highway_type)})<br>` +
+                `${esc(t("ghost_score"))}: <b>${esc(p.ghost_score)}</b><br>` +
+                `${esc(t("surveillance_score"))}: <b>${esc(p.surveillance_score)}</b><br>` +
+                `${esc(t("activity_score"))}: <b>${esc(p.activity_score)}</b><br>` +
+                `${esc(t("lit"))}: ${esc(p.lit ?? t("lit_unknown"))}`
             );
             layer.on("click", (e) => {
                 L.DomEvent.stopPropagation(e);
-                el.segmentInspector.innerHTML = `
-                    <div class="kv-list">
-                        <div class="kv-row"><span>Segment ID</span><span>${p.way_id}</span></div>
-                        <div class="kv-row"><span>Yol Sınıfı</span><span>${p.highway_type}</span></div>
-                        <div class="kv-row"><span>Aydınlatma (lit)</span><span>${p.lit ?? "bilinmiyor"}</span></div>
-                        <div class="kv-row"><span>Ghost Score</span><span style="color:var(--emerald)">${p.ghost_score}</span></div>
-                        <div class="kv-row"><span>Gözetim Skoru</span><span style="color:var(--crimson)">${p.surveillance_score}</span></div>
-                        <div class="kv-row"><span>Aktiflik Skoru</span><span style="color:var(--amber)">${p.activity_score}</span></div>
-                        <div class="kv-row"><span>Güven Seviyesi</span><span>${p.confidence_level}</span></div>
-                    </div>
-                `;
+                state.selectedSegment = p;
+                renderInspector();
             });
         },
     }).addTo(streetsLayer);
+}
+
+function sourceName(source) {
+    return ["osm", "mapillary", "mapillary_cv"].includes(source) ? t(`source_name_${source}`) : source;
 }
 
 function renderOverlays(fc) {
@@ -299,7 +321,10 @@ function renderOverlays(fc) {
                 weight: 1.5,
             })
                 .bindPopup(
-                    `<strong>Kamera</strong><br>Kaynak: ${p.source}<br>Tip: ${p.camera_type}<br>Güven: ${p.confidence}`
+                    `<strong>${esc(t("camera"))}</strong><br>` +
+                    `${esc(t("source"))}: ${esc(sourceName(p.source))}<br>` +
+                    `${esc(t("type"))}: ${esc(p.camera_type)}<br>` +
+                    `${esc(t("confidence"))}: ${esc(p.confidence)}`
                 )
                 .addTo(camerasLayer);
         } else if (p.feature_type === "poi" && el.layerPois.checked) {
@@ -311,11 +336,32 @@ function renderOverlays(fc) {
                 weight: 1.2,
             })
                 .bindPopup(
-                    `<strong>POI: ${p.category}</strong><br>Ağırlık: ${p.weight}`
+                    `<strong>${esc(t("poi"))}: ${esc(p.category)}</strong><br>${esc(t("weight"))}: ${esc(p.weight)}`
                 )
                 .addTo(poisLayer);
         }
     }
+}
+
+function renderSources() {
+    el.apiState.textContent =
+        state.apiOnline === null ? "" : t(state.apiOnline ? "api_ready" : "api_offline");
+    el.apiState.className = `api-state${state.apiOnline === false ? " offline" : ""}`;
+
+    const on = state.mapillaryEnabled;
+    el.mapillaryChip.textContent =
+        on === null ? "Mapillary" : t(on ? "source_mapillary_on" : "source_mapillary_off");
+    el.mapillaryChip.title = on === null ? "" : t(on ? "source_mapillary_on_title" : "source_mapillary_off_title");
+    el.mapillaryChip.className = `chip${on ? " on" : ""}`;
+
+    el.mapillaryStatus.className = `chip${on ? " on" : ""}`;
+    el.mapillaryStatus.textContent = state.settingsFailed
+        ? t("mapillary_unreadable")
+        : on === null
+            ? "…"
+            : on
+                ? t("mapillary_on", { hint: state.mapillaryHint || "" }).trim()
+                : t("mapillary_off");
 }
 
 async function fetchHealth() {
@@ -323,35 +369,75 @@ async function fetchHealth() {
         const resp = await fetch("/health");
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
-        el.apiBadge.textContent = "API Hazır";
-        el.apiBadge.className = "badge ok";
-        el.mapillaryBadge.textContent = data.mapillary_enabled
-            ? "Mapillary: Aktif"
-            : "Mapillary: OSM Modu";
-        el.mapillaryBadge.className = `badge ${data.mapillary_enabled ? "ok" : "warn"}`;
-        el.cctvBadge.textContent = data.cctv_model_loaded
-            ? "CCTV Model: ONNX"
-            : "CCTV Model: Stub";
-        el.cctvBadge.className = `badge ${data.cctv_model_loaded ? "ok" : "warn"}`;
+        state.apiOnline = true;
+        state.mapillaryEnabled = Boolean(data.mapillary_enabled);
     } catch (err) {
-        el.apiBadge.textContent = "API Bağlantı Yok";
-        el.apiBadge.className = "badge warn";
+        state.apiOnline = false;
     }
+    renderSources();
 }
 
-function renderMapillaryStatus(data) {
-    el.mapillaryStatus.textContent = data.mapillary_enabled
-        ? `Açık ${data.mapillary_token_hint || ""}`.trim()
-        : "Kapalı";
+function applySettings(data) {
+    state.settingsFailed = false;
+    state.mapillaryEnabled = Boolean(data.mapillary_enabled);
+    state.mapillaryHint = data.mapillary_token_hint;
+    renderSources();
 }
 
 async function loadSettings() {
     try {
         const resp = await fetch("/settings");
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        renderMapillaryStatus(await resp.json());
+        const data = await resp.json();
+        applySettings(data);
+        if (!state.langChosen && data.language && data.language !== currentLang) {
+            setLanguage(data.language);
+        }
     } catch (err) {
-        el.mapillaryStatus.textContent = "Okunamadı";
+        state.settingsFailed = true;
+        renderSources();
+    }
+}
+
+// Re-render everything, static and dynamic, in the given language.
+function setLanguage(lang) {
+    applyI18n(lang);
+    document.querySelectorAll(".lang-btn").forEach((b) => b.classList.toggle("active", b.dataset.lang === currentLang));
+    const zoomButtons = [["zoom_in", ".leaflet-control-zoom-in"], ["zoom_out", ".leaflet-control-zoom-out"]];
+    zoomButtons.forEach(([key, selector]) => {
+        const node = document.querySelector(selector);
+        if (node) {
+            node.title = t(key);
+            node.setAttribute("aria-label", t(key));
+        }
+    });
+    el.btnTokenToggle.textContent = t(el.mapillaryToken.type === "password" ? "show" : "hide");
+    el.btnBasemap.textContent = t(state.darkBasemap ? "map_dark" : "map_standard");
+    renderSources();
+    renderHour();
+    updateLegend();
+    updateScanCircle();
+    renderStreets(state.lastSegmentsFC);
+    renderOverlays(state.lastOverlaysFC);
+    renderInspector();
+    updateWaypointUI();
+    renderRouteSummary();
+    renderFreshness();
+    renderProgressText();
+    renderAlert();
+}
+
+async function chooseLanguage(lang) {
+    state.langChosen = true;
+    setLanguage(lang);
+    try {
+        await fetch("/settings/language", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ language: currentLang }),
+        });
+    } catch (err) {
+        // The UI has already switched; the choice just is not remembered.
     }
 }
 
@@ -365,25 +451,80 @@ async function saveMapillaryToken(token) {
         });
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-            const detail = typeof data.detail === "string" ? data.detail : "Jeton biçimi geçersiz.";
-            showAlert(detail, "error");
+            const detail = typeof data.detail === "string" ? data.detail : null;
+            showAlert(() => detail || t("token_bad"), "error");
             return;
         }
         el.mapillaryToken.value = "";
-        renderMapillaryStatus(data);
+        applySettings(data);
         showAlert(data.message, "info");
-        fetchHealth();
+        updateFreshness(); // a token changes which cells count as saved
     } catch (err) {
-        showAlert("Jeton kaydedilemedi: sunucuya ulaşılamadı.", "error");
+        showAlert(() => t("token_unreachable"), "error");
     } finally {
         el.btnTokenSave.disabled = el.btnTokenClear.disabled = false;
     }
 }
 
+// -- Freshness of the saved data for the current circle
+let freshnessTimer = null;
+let freshnessRequest = 0;
+
+function scheduleFreshness() {
+    clearTimeout(freshnessTimer);
+    freshnessRequest++;
+    state.freshness = null;
+    renderFreshness();
+    freshnessTimer = setTimeout(updateFreshness, 300);
+}
+
+async function updateFreshness() {
+    const request = ++freshnessRequest;
+    let data = null;
+    try {
+        const resp = await fetch(`/cache?lat=${state.lat}&lon=${state.lon}&radius=${state.radius}`);
+        if (resp.ok) data = await resp.json();
+    } catch (err) {
+        data = null;
+    }
+    if (request !== freshnessRequest) return; // the circle moved meanwhile
+    state.freshness = data;
+    renderFreshness();
+}
+
+function renderFreshness() {
+    const c = state.freshness;
+    let text = "";
+    if (c && c.total_cells > 0) {
+        if (c.valid_cells >= c.total_cells) {
+            // A timestamp without a zone is UTC.
+            const iso = /(Z|[+-]\d\d:?\d\d)$/.test(c.expires_at) ? c.expires_at : `${c.expires_at}Z`;
+            const hours = Math.floor((Date.parse(iso) - Date.now()) / 3600000);
+            text = hours >= 1 ? t("fresh_valid", { hours }) : t("fresh_soon");
+        } else if (c.valid_cells > 0) {
+            text = t("fresh_partial", { valid: c.valid_cells, total: c.total_cells });
+        } else {
+            text = t("fresh_none", { hours: c.ttl_hours });
+        }
+    }
+    el.freshness.textContent = text;
+}
+
+// Errors carry either the server's (already localised) detail or a translatable key.
+function apiError(detail, key, vars) {
+    const err = new Error(typeof detail === "string" ? detail : key);
+    err.msg = typeof detail === "string" ? () => detail : () => t(key, vars);
+    return err;
+}
+
+function showError(err) {
+    showAlert(err.msg || err.message, "error");
+}
+
 async function searchCity() {
     const query = el.citySearchInput.value.trim();
     if (query.length < 2) {
-        showAlert("Arama yapmak için en az 2 karakter girin.", "error");
+        showAlert(() => t("search_short"), "error");
         return;
     }
 
@@ -396,11 +537,11 @@ async function searchCity() {
         const resp = await fetch(`/geocode?q=${encodeURIComponent(query)}`);
         if (!resp.ok) {
             const errBody = await resp.json().catch(() => ({}));
-            throw new Error(errBody.detail || `Konum aranamadı (HTTP ${resp.status})`);
+            throw apiError(errBody.detail, "search_failed", { status: resp.status });
         }
         const items = await resp.json();
         if (!items || items.length === 0) {
-            showAlert(`'${query}' için sonuç bulunamadı.`, "info");
+            showAlert(() => t("search_none", { query }), "info");
             return;
         }
 
@@ -423,7 +564,7 @@ async function searchCity() {
         });
         el.searchResults.classList.add("visible");
     } catch (err) {
-        showAlert(err.message, "error");
+        showError(err);
     } finally {
         el.btnCitySearch.disabled = false;
     }
@@ -437,8 +578,8 @@ async function loadMapAndOverlays() {
 
     try {
         const [mapResp, ovResp] = await Promise.all([fetch(mapUrl), fetch(overlaysUrl)]);
-        if (!mapResp.ok) throw new Error(`Harita verisi alınamadı (HTTP ${mapResp.status})`);
-        if (!ovResp.ok) throw new Error(`Overlay verisi alınamadı (HTTP ${ovResp.status})`);
+        if (!mapResp.ok) throw apiError(null, "map_error", { status: mapResp.status });
+        if (!ovResp.ok) throw apiError(null, "overlay_error", { status: ovResp.status });
 
         state.lastSegmentsFC = await mapResp.json();
         state.lastOverlaysFC = await ovResp.json();
@@ -446,24 +587,23 @@ async function loadMapAndOverlays() {
         renderOverlays(state.lastOverlaysFC);
 
         if ((state.lastSegmentsFC.features?.length ?? 0) === 0) {
-            showAlert(
-                "Bu alanda henüz kayıtlı sokak verisi yok. Veriyi çekmek için 'Bölgeyi Tara' butonuna basın.",
-                "info"
-            );
+            showAlert(() => t("area_empty"), "info");
         }
     } catch (err) {
-        showAlert(err.message, "error");
+        showError(err);
     }
 }
 
-function setProgress(visible, text = "", pct = 0) {
-    if (!visible) {
-        el.scanProgress.classList.remove("visible");
-        return;
-    }
-    el.scanProgress.classList.add("visible");
-    el.progressText.textContent = text;
+function setProgress(visible, text = null, pct = 0) {
+    state.progress = visible ? text : null;
+    el.scanProgress.classList.toggle("visible", visible);
+    if (!visible) return;
+    renderProgressText();
     el.progressFill.style.width = `${pct}%`;
+}
+
+function renderProgressText() {
+    el.progressText.textContent = state.progress ? state.progress() : "";
 }
 
 async function startScan() {
@@ -474,7 +614,7 @@ async function startScan() {
     }
 
     el.btnScan.disabled = true;
-    setProgress(true, "H3 Resolution 10 önbelleği kontrol ediliyor...", 10);
+    setProgress(true, () => t("progress_checking"), 10);
 
     try {
         const resp = await fetch("/scan", {
@@ -488,55 +628,76 @@ async function startScan() {
         });
         if (!resp.ok) {
             const errBody = await resp.json().catch(() => ({}));
-            throw new Error(errBody.detail || `Tarama hatası (HTTP ${resp.status})`);
+            throw apiError(errBody.detail, "scan_error", { status: resp.status });
         }
         const data = await resp.json();
 
         if (data.status === "cached") {
-            setProgress(true, `Önbellekten sunuldu (${data.cached_cells} H3 hücresi).`, 100);
+            const message = () => t("scan_cached", { total: data.cached_cells });
+            setProgress(true, message, 100);
             await loadMapAndOverlays();
+            showAlert(message, "info");
+            updateFreshness();
             el.btnScan.disabled = false;
             setTimeout(() => setProgress(false), 1800);
             return;
         }
 
-        pollJobStatus(data.job_id, data.missing_cells);
+        pollJobStatus(data.job_id, { cached: data.cached_cells, missing: data.missing_cells });
     } catch (err) {
-        showAlert(err.message, "error");
+        showError(err);
         setProgress(false);
         el.btnScan.disabled = false;
     }
 }
 
-async function pollJobStatus(jobId, missingCells) {
+function showScanResult(result, cells) {
+    const segments = result.segments_scored ?? state.lastSegmentsFC?.features?.length ?? 0;
+    const warn = result.mapillary_status === "failed" || result.osm_complete === false;
+    showAlert(() => {
+        const lines = [
+            t("scan_done", { segments }),
+            t("scan_split", { cached: cells.cached, fetched: cells.missing }),
+        ];
+        if (result.mapillary_status === "ok") {
+            lines.push(t("scan_mapillary_ok", {
+                cameras: result.mapillary_cameras ?? 0,
+                lights: result.street_lights ?? 0,
+            }));
+        }
+        if (result.mapillary_status === "failed") lines.push(t("scan_mapillary_failed"));
+        if (result.osm_complete === false) lines.push(t("scan_osm_incomplete"));
+        return lines.join("\n");
+    }, warn ? "warn" : "info");
+}
+
+async function pollJobStatus(jobId, cells) {
     try {
         const resp = await fetch(`/status/${encodeURIComponent(jobId)}`);
-        if (!resp.ok) throw new Error(`Durum sorgusu başarısız (HTTP ${resp.status})`);
+        if (!resp.ok) throw apiError(null, "status_error", { status: resp.status });
         const st = await resp.json();
 
         const stageKey = st.stage || st.state;
         const pct = STAGE_PROGRESS[stageKey] ?? 30;
-        const label =
-            STAGE_LABELS[stageKey] ||
-            `İşleniyor (${missingCells} eksik H3 hücresi) - ${st.state}...`;
-        setProgress(true, label, pct);
+        const labelKey = I18N.en[`stage_${stageKey}`] ? `stage_${stageKey}` : "stage_working";
+        setProgress(true, () => `${t(labelKey)}\n${t("progress_split", cells)}`, pct);
 
         if (st.state === "SUCCESS") {
             await loadMapAndOverlays();
             el.btnScan.disabled = false;
-            const segCount = st.result?.segments_scored ?? state.lastSegmentsFC?.features?.length ?? 0;
-            showAlert(`Tarama tamamlandı: ${segCount} sokak segmenti skorlandı.`, "info");
+            showScanResult(st.result || {}, cells);
+            updateFreshness();
             setTimeout(() => setProgress(false), 1500);
             return;
         }
 
         if (st.state === "FAILURE" || st.state === "REVOKED") {
-            throw new Error(st.error || "Arka plan tarama görevi başarısız oldu.");
+            throw apiError(st.error || null, "job_failed");
         }
 
-        state.pollTimer = setTimeout(() => pollJobStatus(jobId, missingCells), 1200);
+        state.pollTimer = setTimeout(() => pollJobStatus(jobId, cells), 1200);
     } catch (err) {
-        showAlert(err.message, "error");
+        showError(err);
         setProgress(false);
         el.btnScan.disabled = false;
     }
@@ -545,19 +706,17 @@ async function pollJobStatus(jobId, missingCells) {
 function updateWaypointUI() {
     el.wpAText.textContent = state.routeStart
         ? `${state.routeStart.lat.toFixed(5)}, ${state.routeStart.lon.toFixed(5)}`
-        : "Seçilmedi";
+        : t("not_set");
     el.wpBText.textContent = state.routeEnd
         ? `${state.routeEnd.lat.toFixed(5)}, ${state.routeEnd.lon.toFixed(5)}`
-        : "Seçilmedi";
+        : t("not_set");
     el.btnCalcRoute.disabled = !(state.routeStart && state.routeEnd);
 }
 
 function setRouteWaypoint(which, lat, lon) {
-    const iconColor = which === "A" ? "#ffffff" : "#a855f7";
-    const textColor = which === "A" ? "#000000" : "#ffffff";
     const markerIcon = L.divIcon({
         className: "",
-        html: `<div style="width:22px;height:22px;border-radius:50%;background:${iconColor};color:${textColor};font-weight:800;font-size:12px;display:flex;align-items:center;justify-content:center;border:2px solid #000;box-shadow:0 2px 8px rgba(0,0,0,0.8);">${which}</div>`,
+        html: `<div class="waypoint-pin ${which.toLowerCase()}">${which}</div>`,
         iconSize: [22, 22],
         iconAnchor: [11, 11],
     });
@@ -584,12 +743,30 @@ function setRouteWaypoint(which, lat, lon) {
     updateWaypointUI();
 }
 
+function renderRouteSummary() {
+    const { status, meta: m, error } = state.route;
+    if (status === "done") {
+        el.routeSummary.innerHTML = kvList([
+            ["route_distance", `${m.total_distance_m ?? "-"} m`],
+            ["route_cost", m.total_cost ?? "-"],
+            ["route_segments", m.segment_count ?? "-"],
+            ["avg_ghost", m.avg_ghost_score ?? "-", "emerald"],
+            ["avg_surveillance", m.avg_surveillance_score ?? "-", "crimson"],
+            ["avg_activity", m.avg_activity_score ?? "-", "amber"],
+        ]);
+        return;
+    }
+    const text = status === "error" ? error() : t(status === "computing" ? "route_computing" : "route_idle");
+    el.routeSummary.innerHTML = `<p class="hint">${esc(text)}</p>`;
+}
+
 async function calculateGhostRoute() {
     if (!state.routeStart || !state.routeEnd) return;
     clearAlert();
     routeLayer.clearLayers();
     el.btnCalcRoute.disabled = true;
-    el.routeSummary.textContent = "pgRouting pgr_dijkstra hesaplanıyor...";
+    state.route = { status: "computing" };
+    renderRouteSummary();
 
     const pw = Number(el.privacyWeight.value);
     const url =
@@ -600,16 +777,13 @@ async function calculateGhostRoute() {
         const resp = await fetch(url);
         if (!resp.ok) {
             const errBody = await resp.json().catch(() => ({}));
-            throw new Error(
-                errBody.detail ||
-                    "Rota bulunamadı. Lütfen önce bu bölgeyi 'Alan Tarama & Analiz' sekmesinden tarayın."
-            );
+            throw apiError(errBody.detail, "route_not_found");
         }
 
         const fc = await resp.json();
         const routeGeo = L.geoJSON(fc, {
             style: {
-                color: "#a855f7",
+                color: "#A78BFA",
                 weight: 6.5,
                 opacity: 0.95,
             },
@@ -619,20 +793,12 @@ async function calculateGhostRoute() {
             map.fitBounds(routeGeo.getBounds(), { padding: [45, 45] });
         }
 
-        const m = fc.metadata || {};
-        el.routeSummary.innerHTML = `
-            <div class="kv-list">
-                <div class="kv-row"><span>Toplam Mesafe</span><span>${m.total_distance_m ?? "-"} m</span></div>
-                <div class="kv-row"><span>Ağırlıklı Maliyet</span><span>${m.total_cost ?? "-"}</span></div>
-                <div class="kv-row"><span>Segment Sayısı</span><span>${m.segment_count ?? "-"}</span></div>
-                <div class="kv-row"><span>Ort. Ghost Score</span><span style="color:var(--emerald)">${m.avg_ghost_score ?? "-"}</span></div>
-                <div class="kv-row"><span>Ort. Gözetim</span><span style="color:var(--crimson)">${m.avg_surveillance_score ?? "-"}</span></div>
-                <div class="kv-row"><span>Ort. Aktiflik</span><span style="color:var(--amber)">${m.avg_activity_score ?? "-"}</span></div>
-            </div>
-        `;
+        state.route = { status: "done", meta: fc.metadata || {} };
+        renderRouteSummary();
     } catch (err) {
-        showAlert(err.message, "error");
-        el.routeSummary.textContent = err.message;
+        showError(err);
+        state.route = { status: "error", error: err.msg || (() => err.message) };
+        renderRouteSummary();
     } finally {
         el.btnCalcRoute.disabled = !(state.routeStart && state.routeEnd);
     }
@@ -647,8 +813,8 @@ function clearRoute() {
     startMarker = null;
     endMarker = null;
     updateWaypointUI();
-    el.routeSummary.textContent =
-        "Henüz rota hesaplanmadı. Not: Rota hesaplamadan önce bölgenin taranmış olması gerekir.";
+    state.route = { status: "idle" };
+    renderRouteSummary();
     clearAlert();
 }
 
@@ -659,6 +825,7 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
         document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
         btn.classList.add("active");
         state.activeTab = btn.dataset.tab;
+        el.mapDiv.classList.toggle("picking-route", state.activeTab === "route");
         document.getElementById(`tab-${state.activeTab}`).classList.add("active");
         if (state.activeTab === "settings") loadSettings();
     });
@@ -705,28 +872,54 @@ el.scanRadius.addEventListener("input", () => {
     state.radius = Number(el.scanRadius.value);
     el.radiusVal.textContent = `${state.radius} m`;
     updateScanCircle();
+    scheduleFreshness();
 });
 
 el.btnScan.addEventListener("click", startScan);
 el.btnRefresh.addEventListener("click", loadMapAndOverlays);
 
-el.metricSelect.addEventListener("change", () => {
-    state.metric = el.metricSelect.value;
-    updateLegend();
-    renderStreets(state.lastSegmentsFC);
+document.querySelectorAll("#metric-switch .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+        document.querySelectorAll("#metric-switch .seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        state.metric = btn.dataset.metric;
+        updateLegend();
+        renderStreets(state.lastSegmentsFC);
+    });
 });
+
+document.querySelectorAll(".lang-btn").forEach((btn) => {
+    btn.addEventListener("click", () => chooseLanguage(btn.dataset.lang));
+});
+
+el.mapillaryChip.addEventListener("click", () => {
+    if (!state.mapillaryEnabled) document.querySelector('.tab-btn[data-tab="settings"]').click();
+});
+
+function fillSlider(input) {
+    const pct = ((input.value - input.min) / (input.max - input.min)) * 100;
+    input.style.setProperty("--fill", `${pct}%`);
+}
+
+document.querySelectorAll('input[type="range"]').forEach((input) => {
+    fillSlider(input);
+    input.addEventListener("input", () => fillSlider(input));
+});
+
+function renderHour() {
+    el.hourVal.textContent = el.useHourFilter.checked
+        ? `${String(el.hourSlider.value).padStart(2, "0")}:00`
+        : t("hour_base");
+}
 
 let hourDebounce = null;
 el.useHourFilter.addEventListener("change", () => {
     el.hourSlider.disabled = !el.useHourFilter.checked;
-    el.hourVal.textContent = el.useHourFilter.checked
-        ? `${String(el.hourSlider.value).padStart(2, "0")}:00`
-        : "Baz";
+    renderHour();
     if (state.lastSegmentsFC) loadMapAndOverlays();
 });
 
 el.hourSlider.addEventListener("input", () => {
-    el.hourVal.textContent = `${String(el.hourSlider.value).padStart(2, "0")}:00`;
+    renderHour();
     if (hourDebounce) clearTimeout(hourDebounce);
     hourDebounce = setTimeout(() => {
         if (el.useHourFilter.checked && state.lastSegmentsFC) {
@@ -750,13 +943,13 @@ el.privacyWeight.addEventListener("input", () => {
 el.btnTokenToggle.addEventListener("click", () => {
     const hidden = el.mapillaryToken.type === "password";
     el.mapillaryToken.type = hidden ? "text" : "password";
-    el.btnTokenToggle.textContent = hidden ? "Gizle" : "Göster";
+    el.btnTokenToggle.textContent = t(hidden ? "hide" : "show");
 });
 
 el.btnTokenSave.addEventListener("click", () => {
     const token = el.mapillaryToken.value.trim();
     if (!token) {
-        showAlert("Önce bir jeton girin ya da mevcut jetonu kaldırın.", "error");
+        showAlert(() => t("token_empty"), "error");
         return;
     }
     saveMapillaryToken(token);
@@ -767,7 +960,7 @@ el.btnTokenClear.addEventListener("click", () => saveMapillaryToken(""));
 el.btnUrlCopy.addEventListener("click", async () => {
     try {
         await navigator.clipboard.writeText(el.mapillaryUrl.value);
-        showAlert("Adres panoya kopyalandı.", "info");
+        showAlert(() => t("copied"), "info");
     } catch (err) {
         // WebView without clipboard permission: leave the text selected so Ctrl+C works.
         el.mapillaryUrl.focus();
@@ -778,7 +971,7 @@ el.btnUrlCopy.addEventListener("click", async () => {
         } catch (e) {
             copied = false;
         }
-        showAlert(copied ? "Adres panoya kopyalandı." : "Adres seçildi; Ctrl+C ile kopyalayabilirsiniz.", "info");
+        showAlert(() => t(copied ? "copied" : "copy_manual"), "info");
     }
 });
 
@@ -787,17 +980,12 @@ el.btnClearRoute.addEventListener("click", clearRoute);
 
 el.btnBasemap.addEventListener("click", () => {
     state.darkBasemap = !state.darkBasemap;
-    if (state.darkBasemap) {
-        el.mapDiv.classList.add("map-dark");
-        el.btnBasemap.textContent = "Harita: Karanlık";
-    } else {
-        el.mapDiv.classList.remove("map-dark");
-        el.btnBasemap.textContent = "Harita: Standart OSM";
-    }
+    el.mapDiv.classList.toggle("map-dark", state.darkBasemap);
+    el.btnBasemap.textContent = t(state.darkBasemap ? "map_dark" : "map_standard");
 });
 
 // Init
-updateScanCircle();
-updateLegend();
-fetchHealth();
+setLanguage("en");
+loadSettings().then(fetchHealth);
 loadMapAndOverlays();
+updateFreshness();

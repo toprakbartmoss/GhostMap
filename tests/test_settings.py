@@ -15,6 +15,7 @@ def env_dir(tmp_path, monkeypatch):
     """Run inside an empty temp dir (so .env is a throwaway) and isolate the in-process settings."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MAPILLARY_TOKEN", raising=False)
+    monkeypatch.delenv("UI_LANGUAGE", raising=False)
     monkeypatch.setattr(settings, "mapillary_token", "")
     return tmp_path
 
@@ -59,7 +60,11 @@ def test_get_settings_masks_token(api_client, env_dir):
     (env_dir / ".env").write_text(f"MAPILLARY_TOKEN={TOKEN}\n", encoding="utf-8")
     resp = api_client.get("/settings")
     assert resp.status_code == 200
-    assert resp.json() == {"mapillary_enabled": True, "mapillary_token_hint": "…" + TOKEN[-4:]}
+    assert resp.json() == {
+        "mapillary_enabled": True,
+        "mapillary_token_hint": "…" + TOKEN[-4:],
+        "language": "en",
+    }
     assert TOKEN not in resp.text
     assert api_client.get("/health").json()["mapillary_enabled"] is True
 
@@ -82,7 +87,7 @@ def test_put_invalid_token_returns_400_and_keeps_file(api_client, env_dir, monke
     _validator(monkeypatch, False)
     resp = api_client.put("/settings/mapillary", json={"token": "bad"}, headers=LOCAL)
     assert resp.status_code == 400
-    assert resp.json()["detail"] == "Mapillary jetonu geçersiz."
+    assert resp.json()["detail"] == "Invalid Mapillary token."
     assert (env_dir / ".env").read_text(encoding="utf-8") == "MAPILLARY_TOKEN=old\n"
 
 
